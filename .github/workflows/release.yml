@@ -78,8 +78,8 @@ jobs:
             dist/windows-x64/*.msix
             dist/windows-x64/*.bundle.json
 
-      - name: Optional SignPath Foundation OSS signing (when secrets configured)
-        if: ${{ secrets.SIGNPATH_API_TOKEN != '' && vars.SIGNPATH_ORG_ID != '' }}
+      - name: Optional SignPath Foundation OSS signing (when SIGNPATH_ORG_ID var + SIGNPATH_API_TOKEN secret are configured)
+        if: ${{ vars.SIGNPATH_ORG_ID != '' }}
         uses: signpath/github-action-submit-signing-request@v2
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -91,7 +91,7 @@ jobs:
           output-artifact-directory: dist/windows-x64-signed
 
       - name: Upload SignPath-signed Windows bundle
-        if: ${{ secrets.SIGNPATH_API_TOKEN != '' && vars.SIGNPATH_ORG_ID != '' }}
+        if: ${{ vars.SIGNPATH_ORG_ID != '' }}
         uses: actions/upload-artifact@v4
         with:
           name: dist-windows-x64-signed

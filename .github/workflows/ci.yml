@@ -19,6 +19,11 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rune-app
+
       - name: Install Blood v${{ env.BLOOD_VERSION }} (Windows)
         shell: pwsh
         run: |
@@ -70,6 +75,11 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rune-app
+
       - name: Install Clang 18 & Mesa Vulkan (Lavapipe headless GPU testing)
         run: |
           sudo apt-get update
@@ -100,15 +110,15 @@ jobs:
             -o build/c_abi_smoke
           ./build/c_abi_smoke
 
-      - name: Test, build, and render headless PNGs for Rune 3D Linux app
+      - name: Test, render headless PNGs, and build release Rune 3D Linux app
         working-directory: rune-app
         run: |
           cargo test
-          cargo build --release
           mkdir -p ../build/snaps
-          ./target/release/save-land-3d --snap ../build/snaps/harmony.png --scene harmony --size 1280x800 --scale 1
-          ./target/release/save-land-3d --snap ../build/snaps/redline.png --scene redline --size 1280x800 --scale 1
-          ./target/release/save-land-3d --snap ../build/snaps/gameplay.png --scene gameplay --size 1280x800 --scale 1
+          cargo run -- --snap ../build/snaps/harmony.png --scene harmony --size 1280x800 --scale 1
+          cargo run -- --snap ../build/snaps/redline.png --scene redline --size 1280x800 --scale 1
+          cargo run -- --snap ../build/snaps/gameplay.png --scene gameplay --size 1280x800 --scale 1
+          cargo build --release
 
       - name: Upload Linux Vulkan binary & headless verification snaps
         uses: actions/upload-artifact@v4
