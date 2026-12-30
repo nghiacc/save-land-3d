@@ -75,6 +75,9 @@ jobs:
             --format msix `
             --resource "..\build\save_land_core.dll:save_land_core.dll" `
             --out-dir "..\dist\windows-x64"
+          if (Test-Path "..\dist\windows-x64\save-land-3d.bundle.json") {
+            Move-Item "..\dist\windows-x64\save-land-3d.bundle.json" "..\dist\windows-x64\save-land-3d-windows-x64.bundle.json"
+          }
 
       - name: Upload Windows release bundle (unsigned / MS Store MSIX)
         id: upload_windows
@@ -144,6 +147,9 @@ jobs:
             --format deb \
             --format tar-gz \
             --out-dir ../dist/linux-x64
+          if [ -f ../dist/linux-x64/save-land-3d.bundle.json ]; then
+            mv ../dist/linux-x64/save-land-3d.bundle.json ../dist/linux-x64/save-land-3d-linux-x64.bundle.json
+          fi
 
       - name: Upload Linux release bundle
         uses: actions/upload-artifact@v4
@@ -217,5 +223,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "${GITHUB_REF_NAME}" release-files/* \
+            --repo "${GITHUB_REPOSITORY}" \
             --title "Save Land 3D ${GITHUB_REF_NAME}" \
             --generate-notes
