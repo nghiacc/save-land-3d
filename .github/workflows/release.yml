@@ -30,6 +30,11 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rune-app
+
       - name: Install pinned rune-cli
         shell: pwsh
         run: |
@@ -59,10 +64,13 @@ jobs:
           # Set RUNE_WINDOWS_PUBLISHER repository variable to your Partner Center CN=... for MS Store MSIX
           RUNE_WINDOWS_PUBLISHER: ${{ vars.RUNE_WINDOWS_PUBLISHER || 'CN=Save Land Contributors' }}
         run: |
-          $env:PATH = "$PWD\..\build;$env:PATH"
+          $makeappx = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\makeappx.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $makeappx) { throw "makeappx.exe not found in Windows SDK" }
+          $env:PATH = "$($makeappx.DirectoryName);$PWD\..\build;$env:PATH"
           cargo test
           cargo build --release
           rune bundle `
+            --bin-path "target\release\save-land-3d.exe" `
             --format win-zip `
             --format msix `
             --resource "..\build\save_land_core.dll:save_land_core.dll" `
@@ -106,6 +114,11 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rune-app
+
       - name: Install Clang 18 & Mesa Vulkan
         run: |
           sudo apt-get update
@@ -127,6 +140,7 @@ jobs:
           cargo test
           cargo build --release
           rune bundle \
+            --bin-path target/release/save-land-3d \
             --format deb \
             --format tar-gz \
             --out-dir ../dist/linux-x64
