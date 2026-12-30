@@ -5,7 +5,9 @@ Native, ultra-low-carbon 3D living-Earth client for **[save.land](https://save.l
 ## Architecture Split
 - **Web (`save.land`):** Ultra-low-carbon SSR quiz, Reality Tether dashboard, verified real-world reforestation receipts, Lotus v2 (`50% / 45% / 5%`) treasury ledger, and authoritative Cloudflare Workers + D1 API (`~15 KB` wire transfer per view).
 - **Simulation Core (`blood-core/`):** Written in **Pure Blood (`0.0.27`)** — zero-RC deterministic simulation for **The Reality Tether (`20%` buffer, `3.0×` max cap)**, **Anti-Dominance Exponential Curves (`10 × 2.5^k`)**, **Cooperative Tier Gates**, **Multi-Strata Forestry Ecology**, and **`50/45/5` Atom-Conserving Splits**, exported over C11 ABI & WebAssembly.
-- **3D GPU Shell (`rune-app/`):** **Rune (`anomalyco/rune` @ `3917a51a`, `wgpu`)** embedding a custom WGSL 3D WGS84 Biosphere Earth inside `rune::effect(GLOBE_SLOT)` linked directly to `libsave_land_core`, targeting **1. Windows (DX12) → 2. Linux (Vulkan, low-carbon) → 3. Web (WASM/WebGPU) → 4. iOS & Android**.
+- **3D GPU Shell (`rune-app/`):** **Rune (`anomalyco/rune` @ `3917a51a`, `wgpu`)** embedding a real depth-buffered (`Depth32Float`) stylized 3D Biosphere Engine inside `rune::effect(GLOBE_SLOT)` linked directly to `libsave_land_core`, targeting **1. Windows (DX12) → 2. Linux (Vulkan, low-carbon) → 3. Web (WASM/WebGPU) → 4. iOS & Android**:
+  - **Orbital Atlas Mode:** Displaced `144×72` WGS84 Earth sphere baked from public-domain **Natural Earth 50m** coastlines, rivers, lakes, and country borders + **AWS Terrarium `z=3`** elevation (`earth_atlas.png` + `earth_height.png`), offline 240-city search + live `save.land/api/globe/search`, sleek 3D hexagonal sanctuary pine beacons, and wildfire cones — zero heavy satellite streaming.
+  - **Sanctuary 3D Diorama Mode:** 37-hex sculpted real-elevation island (on-demand cached **AWS Terrarium `z=11`** PNG tiles decoded via `rune-codecs` with offline biome fallback), shimmering tidal channels, border-crossing timber corridor footbridges, 7 biome-specific low-poly 3D tree archetypes with gentle wind sway, Solar Acoustic Guard Pods, and animated wildfire fronts.
 
 > **Security Boundary:** Cloudflare Workers (`https://save.land`) remains 100% authoritative for Lotus v2 payouts, Turnstile checks, D1 mutations, and TLS. The Rune shell communicates over hardened Rust `rustls` TLS (`ureq`) — never Blood's unaudited pre-alpha `std.crypto` / `tls`.
 
@@ -27,8 +29,10 @@ cargo test
 cargo run --release
 
 # 5. Or render headless verification PNG snapshots (no display server required)
-cargo run -- --snap ../build/snaps/harmony.png --scene harmony --size 1280x800 --scale 1
-cargo run -- --snap ../build/snaps/redline.png --scene redline --size 1280x800 --scale 1
+cargo run -- --snap ../build/snaps/orbital.png --scene orbital --size 1280x800 --scale 1
+cargo run -- --snap ../build/snaps/vietnam.png --scene vietnam --size 1280x800 --scale 1
+cargo run -- --snap ../build/snaps/diorama.png --scene diorama --size 1280x800 --scale 1
+cargo run -- --snap ../build/snaps/redline-diorama.png --scene redline-diorama --size 1280x800 --scale 1
 ```
 
 ## Code Signing & Releases

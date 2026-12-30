@@ -164,6 +164,7 @@ unsafe extern "C" {
     ) -> TierProgressC;
     fn save_land_classify_biome(lat: f64, lng: f64, elevation_m: i32) -> u8;
     fn save_land_compute_harvest(input: *const HarvestInputC) -> HarvestYieldC;
+    #[cfg_attr(not(test), allow(dead_code))]
     fn save_land_can_craft(recipe_code: u8, have_a: u64, have_b: u64) -> u8;
 }
 
@@ -318,6 +319,8 @@ pub fn compute_harvest(input: HarvestInputC) -> HarvestYieldC {
     out
 }
 
+/// Exposed for Pure Blood C-ABI recipe parity testing and future workshop v2 alignment.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn can_craft(recipe_code: u8, have_a: u64, have_b: u64) -> bool {
     ensure_blood_thread();
     // SAFETY: scalar C-ABI call.

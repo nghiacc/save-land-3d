@@ -115,9 +115,10 @@ jobs:
         run: |
           cargo test
           mkdir -p ../build/snaps
-          cargo run -- --snap ../build/snaps/harmony.png --scene harmony --size 1280x800 --scale 1
-          cargo run -- --snap ../build/snaps/redline.png --scene redline --size 1280x800 --scale 1
-          cargo run -- --snap ../build/snaps/gameplay.png --scene gameplay --size 1280x800 --scale 1
+          cargo run -- --snap ../build/snaps/orbital.png --scene orbital --size 1280x800 --scale 1
+          cargo run -- --snap ../build/snaps/vietnam.png --scene vietnam --size 1280x800 --scale 1
+          cargo run -- --snap ../build/snaps/diorama.png --scene diorama --size 1280x800 --scale 1
+          cargo run -- --snap ../build/snaps/redline-diorama.png --scene redline-diorama --size 1280x800 --scale 1
           cargo build --release
 
       - name: Upload Linux Vulkan binary & headless verification snaps

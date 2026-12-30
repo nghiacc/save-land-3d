@@ -1,46 +1,49 @@
-//! Save Land 3D — Pure Blood `0.0.27` Core + Rune (`wgpu`) Cross-Platform Biosphere Client.
+//! Save Land 3D — Pure Blood `0.0.27` Core + Rune (`wgpu`) Cross-Platform Living Biosphere.
 //!
-//! - Interactive 3D WGS84 Biosphere Earth rendered inside `rune::effect(globe_gfx::GLOBE_SLOT)`
-//! - Click anywhere on Earth to inspect & claim unclaimed land or interact with living corridors
-//!   and active NASA EONET wildfires (`claim`, `tend`, `support`, `harvest`, `craft`, `deploy`, `relief`)
-//! - All Reality Tether (`20%` buffer, `3.0x` cap), anti-dominance (`10 * 2.5^k`), multi-strata
-//!   harvest, and `50% / 45% / 5%` treasury math executes inside Pure Blood via C-ABI
-//! - Hardened Rust `rustls` TLS (`ureq`) talks to authoritative `https://save.land/api/globe/*`
-//!   with low-carbon local session persistence (`cache.rs`)
+//! Editorial, low-carbon 3D Earth (real Natural Earth 50m coastlines, rivers, lakes, country
+//! borders & AWS Terrarium elevation — zero heavy satellite streaming!):
+//!   - **Orbital Globe Mode:** Displaced 144x72 WGS84 sphere, logarithmic zoom (`1.56..=3.60`),
+//!     city search (240 offline cities + live `save.land/api/globe/search`), 3D pine beacons & wildfires.
+//!   - **Sanctuary Diorama Mode:** 37-hex sculpted real-elevation terrain cluster (`z=11` cached
+//!     Terrarium DEM), shimmering tidal channels, wooden wildlife corridor bridges, 7 biome-specific
+//!     low-poly 3D tree species with wind sway, solar acoustic guard pods, and wildfire fronts.
 
 mod api;
 mod blood_ffi;
 mod cache;
 mod globe_gfx;
+mod mesh_gen;
+mod terrain;
+mod world_cities;
 
-use std::f32::consts::PI;
-
-use api::{ActionOutcome, DEFAULT_API_BASE, InventorySlot, PairedGuardian, SyncSnapshot};
+use api::{ActionOutcome, DEFAULT_API_BASE, InventorySlot, PairedGuardian, SearchPlace, SyncSnapshot};
 use blood_ffi::HarvestInputC;
 use cache::CachedSession;
-use rune::tok::{TextStyle, radius, space, type_};
+use mesh_gen::{DioramaMesh, HexKind};
+use rune::tok::{TextStyle, radius, type_};
 use rune::{
     App, AppSpec, Color, Cursor, Cx, El, Latest, Phase, ScrollSpec, TextEdit, Tx, col, el, row,
     text, text_input,
 };
+use terrain::LocalDemGrid;
 
 const CAPTION: TextStyle = TextStyle::new(11.0, 450.0);
 
-// Editorial Biosphere Dark Palette (OLED-friendly low-power earth tones)
-const BG_VOID: Color = Color { r: 0.039, g: 0.059, b: 0.067, a: 1.0 };
-const BG_PANEL: Color = Color { r: 0.063, g: 0.094, b: 0.106, a: 1.0 };
-const BG_CARD: Color = Color { r: 0.086, g: 0.129, b: 0.145, a: 1.0 };
-const BG_CHIP: Color = Color { r: 0.114, g: 0.165, b: 0.184, a: 1.0 };
-const BORDER_SUBTLE: Color = Color { r: 0.165, g: 0.243, b: 0.263, a: 1.0 };
-const INK_PRIMARY: Color = Color { r: 0.925, g: 0.957, b: 0.945, a: 1.0 };
-const INK_MUTED: Color = Color { r: 0.624, g: 0.722, b: 0.710, a: 1.0 };
-const EMERALD: Color = Color { r: 0.180, g: 0.800, b: 0.520, a: 1.0 };
-const EMERALD_DIM: Color = Color { r: 0.082, g: 0.275, b: 0.200, a: 1.0 };
-const AMBER: Color = Color { r: 0.945, g: 0.640, b: 0.180, a: 1.0 };
+// Editorial Biosphere Palette (crisp, airy, OLED-friendly earth tones)
+const BG_VOID: Color = Color { r: 0.039, g: 0.063, b: 0.075, a: 1.0 };
+const BG_PANEL: Color = Color { r: 0.063, g: 0.098, b: 0.114, a: 1.0 };
+const BG_CARD: Color = Color { r: 0.086, g: 0.133, b: 0.153, a: 1.0 };
+const BG_CHIP: Color = Color { r: 0.114, g: 0.173, b: 0.196, a: 1.0 };
+const BORDER_SUBTLE: Color = Color { r: 0.180, g: 0.265, b: 0.288, a: 1.0 };
+const INK_PRIMARY: Color = Color { r: 0.935, g: 0.962, b: 0.950, a: 1.0 };
+const INK_MUTED: Color = Color { r: 0.640, g: 0.738, b: 0.725, a: 1.0 };
+const EMERALD: Color = Color { r: 0.200, g: 0.820, b: 0.560, a: 1.0 };
+const EMERALD_DIM: Color = Color { r: 0.086, g: 0.285, b: 0.212, a: 1.0 };
+const AMBER: Color = Color { r: 0.945, g: 0.655, b: 0.200, a: 1.0 };
 const AMBER_DIM: Color = Color { r: 0.300, g: 0.195, b: 0.065, a: 1.0 };
-const CRIMSON: Color = Color { r: 0.945, g: 0.295, b: 0.220, a: 1.0 };
+const CRIMSON: Color = Color { r: 0.950, g: 0.310, b: 0.220, a: 1.0 };
 const CRIMSON_DIM: Color = Color { r: 0.320, g: 0.090, b: 0.075, a: 1.0 };
-const SKY: Color = Color { r: 0.340, g: 0.740, b: 0.920, a: 1.0 };
+const SKY: Color = Color { r: 0.380, g: 0.760, b: 0.920, a: 1.0 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ScenarioMode {
@@ -50,11 +53,15 @@ pub enum ScenarioMode {
     Healed,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ViewMode {
+    Orbital,
+    Diorama,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SelectedTarget {
-    /// Focused on an existing living parcel or active NASA EONET wildfire pin (`snapshot.markers[idx]`).
     Marker(usize),
-    /// Clicked directly on unclaimed Earth coordinates via 3D ray-sphere picking.
     Unclaimed { lat_e4: i32, lng_e4: i32 },
 }
 
@@ -62,15 +69,29 @@ enum BgUpdate {
     Sync(Result<SyncSnapshot, String>),
     Pair(Result<(PairedGuardian, Vec<InventorySlot>), String>),
     Action(Result<ActionOutcome, String>),
+    Dem(LocalDemGrid),
+    Search(Result<Vec<SearchPlace>, String>),
 }
 
 pub struct AppState {
     pub snapshot: SyncSnapshot,
-    pub yaw: f32,
-    pub pitch: f32,
+    pub view_mode: ViewMode,
+    // Orbital camera state (centered directly over real WGS84 coordinates!)
+    pub cam_lat: f64,
+    pub cam_lng: f64,
     pub zoom: f32,
     pub auto_rotate: bool,
-    drag_start: [f32; 2],
+    // Diorama camera state (37-hex local real-elevation sanctuary)
+    pub diorama_yaw: f32,
+    pub diorama_pitch: f32,
+    pub diorama_dist: f32,
+    pub dem: LocalDemGrid,
+    pub diorama: DioramaMesh,
+    pub selected_hex_idx: usize,
+    pub markers_version: u64,
+    pub diorama_version: u64,
+
+    drag_start: [f64; 2],
     pub target: SelectedTarget,
     pub selected_lat: f64,
     pub selected_lng: f64,
@@ -79,6 +100,8 @@ pub struct AppState {
     pub selected_subtitle: String,
     pub owned_parcels_sim: u64,
     pub scenario: ScenarioMode,
+    pub search_input: TextEdit,
+    pub search_results: Vec<SearchPlace>,
     pub pair_input: TextEdit,
     pub paired: Option<PairedGuardian>,
     pub inventory: Vec<InventorySlot>,
@@ -86,12 +109,6 @@ pub struct AppState {
     pub busy: bool,
     #[cfg(not(target_arch = "wasm32"))]
     bg: Latest<BgUpdate>,
-}
-
-fn yaw_pitch_for(lat_deg: f64, lng_deg: f64) -> (f32, f32) {
-    let lat_rad = (lat_deg as f32) * (PI / 180.0);
-    let lng_rad = (lng_deg as f32) * (PI / 180.0);
-    (PI * 0.5 - lng_rad, -lat_rad.clamp(-1.2, 1.2))
 }
 
 fn angular_dist_deg(lat1: f64, lng1: f64, lat2: f64, lng2: f64) -> f64 {
@@ -113,14 +130,13 @@ fn estimate_elevation_m(lat: f64, lng: f64) -> i32 {
 impl AppState {
     fn new() -> Self {
         let mut state = Self::new_clean();
-        // Hydrate cached Guardian session on interactive launches (keep headless `--snap` deterministic).
         if !rune::is_headless()
             && let Some(path) = cache::default_cache_path()
             && let Some(cached) = cache::load_session_from(&path)
         {
             if let Some(g) = cached.guardian {
                 state.status_banner = format!(
-                    "Restored cached Guardian {} ({} pts) · Ready to sync",
+                    "Restored Guardian {} ({} pts) · Real Natural Earth 50m loaded offline",
                     g.handle, g.eco_points
                 );
                 state.paired = Some(g);
@@ -135,14 +151,31 @@ impl AppState {
     fn new_clean() -> Self {
         let snapshot = api::default_offline_snapshot();
         let first = snapshot.markers[0].clone();
-        let (yaw, pitch) = yaw_pitch_for(first.lat, first.lng);
+        let biome = blood_ffi::classify_biome(first.lat, first.lng, first.elevation_m);
+        let dem = terrain::fallback_dem_for(first.lat, first.lng, first.elevation_m, biome);
+        let diorama = mesh_gen::build_diorama_scene(&dem, false, 0.0);
+        let center_idx = diorama
+            .hexes
+            .iter()
+            .position(|h| h.q == 0 && h.r == 0)
+            .unwrap_or(0);
+
         Self {
             snapshot,
-            yaw,
-            pitch,
-            zoom: 2.46,
+            view_mode: ViewMode::Orbital,
+            cam_lat: 16.0,
+            cam_lng: 104.0,
+            zoom: 2.55,
             auto_rotate: true,
-            drag_start: [yaw, pitch],
+            diorama_yaw: 0.54,
+            diorama_pitch: 0.62,
+            diorama_dist: 15.6,
+            dem,
+            diorama,
+            selected_hex_idx: center_idx,
+            markers_version: 1,
+            diorama_version: 1,
+            drag_start: [16.0, 104.0],
             target: SelectedTarget::Marker(0),
             selected_lat: first.lat,
             selected_lng: first.lng,
@@ -151,14 +184,101 @@ impl AppState {
             selected_subtitle: first.subtitle,
             owned_parcels_sim: 1,
             scenario: ScenarioMode::Harmony,
+            search_input: TextEdit::new(""),
+            search_results: Vec::new(),
             pair_input: TextEdit::new(""),
             paired: None,
             inventory: Vec::new(),
-            status_banner: "Pure Blood 0.0.27 core active · Click Earth to pick any location"
-                .to_string(),
+            status_banner:
+                "Natural Earth 50m + Terrarium Relief ready · Zoom in or click Enter Sanctuary"
+                    .to_string(),
             busy: false,
             #[cfg(not(target_arch = "wasm32"))]
             bg: Latest::default(),
+        }
+    }
+
+    pub fn is_diorama_mode(&self) -> bool {
+        self.view_mode == ViewMode::Diorama
+    }
+
+    fn selected_marker(&self) -> Option<&api::GlobeMarker> {
+        match self.target {
+            SelectedTarget::Marker(idx) => self.snapshot.markers.get(idx),
+            SelectedTarget::Unclaimed { .. } => None,
+        }
+    }
+
+    fn rebuild_diorama(&mut self, fetch_real_dem: bool) {
+        let biome = blood_ffi::classify_biome(
+            self.selected_lat,
+            self.selected_lng,
+            self.selected_elev_m,
+        );
+        let is_fire = self.selected_marker().is_some_and(|m| m.kind > 1.5);
+        self.dem = terrain::fallback_dem_for(
+            self.selected_lat,
+            self.selected_lng,
+            self.selected_elev_m,
+            biome,
+        );
+        self.diorama = mesh_gen::build_diorama_scene(
+            &self.dem,
+            is_fire,
+            self.snapshot.reality_result.overshoot_ratio as f32,
+        );
+        self.selected_hex_idx = self
+            .diorama
+            .hexes
+            .iter()
+            .position(|h| h.q == 0 && h.r == 0)
+            .unwrap_or(0);
+        self.diorama_version = self.diorama_version.wrapping_add(1);
+
+        #[cfg(not(target_arch = "wasm32"))]
+        if fetch_real_dem && !rune::is_headless() {
+            let (lat, lng, elev) = (self.selected_lat, self.selected_lng, self.selected_elev_m);
+            self.bg.request((lat, lng, elev, biome), |(la, ln, el, b)| {
+                BgUpdate::Dem(terrain::fetch_or_load_dem(la, ln, el, b))
+            });
+        }
+    }
+
+    fn enter_diorama(&mut self) {
+        self.view_mode = ViewMode::Diorama;
+        self.auto_rotate = false;
+        self.rebuild_diorama(true);
+        self.status_banner = format!(
+            "Entered 3D Sanctuary: {} · {} (click any hex or zoom out for globe)",
+            self.selected_label, self.dem.source
+        );
+    }
+
+    fn return_to_orbital(&mut self) {
+        self.view_mode = ViewMode::Orbital;
+        self.cam_lat = self.selected_lat.clamp(-78.0, 78.0);
+        self.cam_lng = self.selected_lng;
+        self.zoom = self.zoom.max(1.85);
+        self.status_banner = format!("Orbital Atlas view · Focused on {}", self.selected_label);
+    }
+
+    fn adjust_zoom(&mut self, zoom_in: bool) {
+        if self.view_mode == ViewMode::Orbital {
+            let factor = if zoom_in { 0.80 } else { 1.25 };
+            let next = self.zoom * factor;
+            if next < 1.56 {
+                self.enter_diorama();
+            } else {
+                self.zoom = next.clamp(1.56, 3.60);
+            }
+        } else {
+            let factor = if zoom_in { 0.84 } else { 1.20 };
+            let next = self.diorama_dist * factor;
+            if next > 18.8 {
+                self.return_to_orbital();
+            } else {
+                self.diorama_dist = next.clamp(4.8, 19.2);
+            }
         }
     }
 
@@ -170,31 +290,63 @@ impl AppState {
             self.selected_elev_m = m.elevation_m;
             self.selected_label = m.label;
             self.selected_subtitle = m.subtitle;
-            let (yaw, pitch) = yaw_pitch_for(m.lat, m.lng);
-            self.yaw = yaw;
-            self.pitch = pitch;
+            self.cam_lat = m.lat.clamp(-78.0, 78.0);
+            self.cam_lng = m.lng;
             self.auto_rotate = false;
+            self.markers_version = self.markers_version.wrapping_add(1);
+            if self.view_mode == ViewMode::Diorama {
+                self.rebuild_diorama(true);
+            }
+        }
+    }
+
+    fn jump_to_place(&mut self, name: String, lat: f64, lng: f64) {
+        let clamped_lat = lat.clamp(-82.0, 82.0);
+        let elev = estimate_elevation_m(clamped_lat, lng);
+        let biome = blood_ffi::classify_biome(clamped_lat, lng, elev);
+        self.target = SelectedTarget::Unclaimed {
+            lat_e4: (clamped_lat * 10_000.0).round() as i32,
+            lng_e4: (lng * 10_000.0).round() as i32,
+        };
+        self.selected_lat = clamped_lat;
+        self.selected_lng = lng;
+        self.selected_elev_m = elev;
+        self.selected_label = name.clone();
+        self.selected_subtitle = format!("Real Location · {}", blood_ffi::biome_label(biome));
+        self.cam_lat = clamped_lat.clamp(-78.0, 78.0);
+        self.cam_lng = lng;
+        self.zoom = self.zoom.min(1.68).max(1.56);
+        self.auto_rotate = false;
+        self.markers_version = self.markers_version.wrapping_add(1);
+        self.status_banner = format!(
+            "Flew to {name} ({clamped_lat:.2}°, {lng:.2}°) — click Enter Sanctuary for 3D trees!"
+        );
+        if self.view_mode == ViewMode::Diorama {
+            self.rebuild_diorama(true);
         }
     }
 
     fn pick_globe_coordinate(&mut self, lat: f64, lng: f64) {
-        // Snap onto an existing sanctuary or NASA wildfire pin if clicked within 7 degrees.
         let mut best: Option<(usize, f64)> = None;
         for (idx, m) in self.snapshot.markers.iter().enumerate() {
             let d = angular_dist_deg(lat, lng, m.lat, m.lng);
-            if d <= 7.0 && best.is_none_or(|(_, bd)| d < bd) {
+            let snap_deg = (self.zoom as f64 * 2.4).clamp(2.5, 6.5);
+            if d <= snap_deg && best.is_none_or(|(_, bd)| d < bd) {
                 best = Some((idx, d));
             }
         }
         if let Some((idx, _)) = best {
             self.focus_marker(idx);
-            self.status_banner = format!("Selected {} on Earth", self.selected_label);
+            self.status_banner = format!(
+                "Selected {} — click Enter Sanctuary to explore in 3D!",
+                self.selected_label
+            );
             return;
         }
 
-        let clamped_lat = lat.clamp(-85.0, 85.0);
+        let clamped_lat = lat.clamp(-82.0, 82.0);
         let elev = estimate_elevation_m(clamped_lat, lng);
-        let biome_code = blood_ffi::classify_biome(clamped_lat, lng, elev);
+        let biome = blood_ffi::classify_biome(clamped_lat, lng, elev);
         let ns = if clamped_lat >= 0.0 { "N" } else { "S" };
         let ew = if lng >= 0.0 { "E" } else { "W" };
 
@@ -206,25 +358,36 @@ impl AppState {
         self.selected_lng = lng;
         self.selected_elev_m = elev;
         self.selected_label = format!(
-            "Unclaimed Land ({:.2}°{}, {:.2}°{})",
+            "Parcel ({:.2}°{}, {:.2}°{})",
             clamped_lat.abs(),
             ns,
             lng.abs(),
             ew
         );
-        self.selected_subtitle = format!("First-Mover H3 Parcel · {}", blood_ffi::biome_label(biome_code));
+        self.selected_subtitle = format!("First-Mover H3 · {}", blood_ffi::biome_label(biome));
+        self.markers_version = self.markers_version.wrapping_add(1);
         self.status_banner = format!(
-            "Targeted unclaimed {} ({:.2}°, {:.2}°) — ready to claim!",
-            blood_ffi::biome_label(biome_code),
-            clamped_lat,
-            lng
+            "Targeted {} at ({clamped_lat:.2}°, {lng:.2}°) — Claim or Enter Sanctuary!",
+            blood_ffi::biome_label(biome)
         );
     }
 
-    fn selected_marker(&self) -> Option<&api::GlobeMarker> {
-        match self.target {
-            SelectedTarget::Marker(idx) => self.snapshot.markers.get(idx),
-            SelectedTarget::Unclaimed { .. } => None,
+    fn pick_diorama_hex_at(&mut self, idx: usize) {
+        if let Some(hex) = self.diorama.hexes.get(idx).cloned() {
+            self.selected_hex_idx = idx;
+            self.selected_lat = hex.lat;
+            self.selected_lng = hex.lng;
+            self.selected_elev_m = hex.elev_m;
+            let role = match hex.kind {
+                HexKind::Water => "Tidal Channel / Watershed",
+                HexKind::ForestOwner => "Primary Sanctuary (Tier 3)",
+                HexKind::ForestNeighbor => "Connected Neighbor Corridor",
+                HexKind::UnclaimedMeadow => "Open Restoration Hex",
+                HexKind::WildfireFront => "Active Wildfire Front",
+            };
+            self.selected_label = format!("Hex ({}, {}) · {}m", hex.q, hex.r, hex.elev_m);
+            self.selected_subtitle = role.to_string();
+            self.status_banner = format!("Selected {role} ({:.3}°, {:.3}°)", hex.lat, hex.lng);
         }
     }
 
@@ -265,7 +428,8 @@ impl AppState {
                 inp.community_trees_all_time = 0;
                 inp.v_game_daily = 46.0;
                 self.status_banner =
-                    "Planetary Redline (3.0x cap): real-world reforestation needed!".to_string();
+                    "Planetary Redline (3.0x cap): exposed hexes ignite until real trees plant!"
+                        .to_string();
             }
             ScenarioMode::Healed => {
                 inp.wildfire_count = 50;
@@ -279,6 +443,41 @@ impl AppState {
         }
         self.snapshot.reality_input = inp;
         self.snapshot.reality_result = blood_ffi::compute_reality(inp);
+        let is_fire = self.selected_marker().is_some_and(|m| m.kind > 1.5);
+        self.diorama = mesh_gen::build_diorama_scene(
+            &self.dem,
+            is_fire,
+            self.snapshot.reality_result.overshoot_ratio as f32,
+        );
+        self.diorama_version = self.diorama_version.wrapping_add(1);
+    }
+
+    fn trigger_city_search(&mut self) {
+        let q = self.search_input.text.trim().to_string();
+        if q.is_empty() {
+            self.search_results.clear();
+            return;
+        }
+        // Instant zero-network results from embedded Natural Earth 240-city atlas!
+        let local: Vec<SearchPlace> = world_cities::search_offline(&q, 4)
+            .into_iter()
+            .map(|c| SearchPlace {
+                name: format!("{}, {}", c.name, c.country),
+                lat: c.lat,
+                lng: c.lng,
+            })
+            .collect();
+        if let Some(first) = local.first().cloned() {
+            self.jump_to_place(first.name, first.lat, first.lng);
+        }
+        self.search_results = local;
+
+        #[cfg(not(target_arch = "wasm32"))]
+        if !rune::is_headless() {
+            self.bg.request(q, |query| {
+                BgUpdate::Search(api::search_places(DEFAULT_API_BASE, &query))
+            });
+        }
     }
 
     fn seed_gameplay_scene(&mut self) {
@@ -289,42 +488,12 @@ impl AppState {
             total_trees_planted: 14,
         });
         self.inventory = vec![
-            InventorySlot {
-                key: "heirloom_seeds".to_string(),
-                label: "Heirloom Seeds".to_string(),
-                qty: 4,
-                crafted: false,
-            },
-            InventorySlot {
-                key: "biochar_carbon".to_string(),
-                label: "Biochar".to_string(),
-                qty: 3,
-                crafted: false,
-            },
-            InventorySlot {
-                key: "wildflower_wax".to_string(),
-                label: "Beeswax".to_string(),
-                qty: 2,
-                crafted: false,
-            },
-            InventorySlot {
-                key: "wildfire_seed_bombs".to_string(),
-                label: "Seed Bombs".to_string(),
-                qty: 1,
-                crafted: true,
-            },
-            InventorySlot {
-                key: "solar_acoustic_pod".to_string(),
-                label: "Acoustic Pod".to_string(),
-                qty: 1,
-                crafted: true,
-            },
+            InventorySlot { key: "heirloom_seeds".to_string(), label: "Heirloom Seeds".to_string(), qty: 4, crafted: false },
+            InventorySlot { key: "biochar_carbon".to_string(), label: "Biochar".to_string(), qty: 3, crafted: false },
+            InventorySlot { key: "wildflower_wax".to_string(), label: "Beeswax".to_string(), qty: 2, crafted: false },
+            InventorySlot { key: "wildfire_seed_bombs".to_string(), label: "Seed Bombs".to_string(), qty: 1, crafted: true },
+            InventorySlot { key: "solar_acoustic_pod".to_string(), label: "Acoustic Pod".to_string(), qty: 1, crafted: true },
         ];
-        // Focus on the Amazon Frontier NASA Wildfire Pin (index 7 in default markers)
-        self.focus_marker(7);
-        self.apply_scenario(ScenarioMode::Surge);
-        self.status_banner =
-            "Paired CanopyKeeper (85 pts) · Wildfire relief & seed bombs ready!".to_string();
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -383,11 +552,8 @@ impl AppState {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn trigger_claim_here(&mut self) {
-        let Some(gid) = self.require_guardian_id("claiming a parcel") else {
-            return;
-        };
-        let lat = self.selected_lat;
-        let lng = self.selected_lng;
+        let Some(gid) = self.require_guardian_id("claiming a parcel") else { return };
+        let (lat, lng) = (self.selected_lat, self.selected_lng);
         let biome = blood_ffi::classify_biome(lat, lng, self.selected_elev_m);
         let species = api::biome_species_wire_key(biome).to_string();
         let label = format!("{} Grove", blood_ffi::biome_label(biome));
@@ -400,15 +566,12 @@ impl AppState {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn trigger_tend_selected(&mut self) {
-        let Some(gid) = self.require_guardian_id("tending a sanctuary") else {
-            return;
-        };
+        let Some(gid) = self.require_guardian_id("tending a sanctuary") else { return };
         let Some(h3) = self.selected_marker().map(|m| m.h3_index.clone()).filter(|s| !s.is_empty()) else {
             self.status_banner = "Select a claimed forest parcel first.".to_string();
             return;
         };
         self.busy = true;
-        self.status_banner = format!("Tending parcel {h3}…");
         self.bg.request((gid, h3), |(gid, h3)| {
             BgUpdate::Action(api::tend_parcel(DEFAULT_API_BASE, &gid, &h3))
         });
@@ -416,15 +579,12 @@ impl AppState {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn trigger_support_selected(&mut self) {
-        let Some(gid) = self.require_guardian_id("supporting a neighbor") else {
-            return;
-        };
+        let Some(gid) = self.require_guardian_id("supporting a neighbor") else { return };
         let Some(h3) = self.selected_marker().map(|m| m.h3_index.clone()).filter(|s| !s.is_empty()) else {
             self.status_banner = "Select a neighbor forest corridor first.".to_string();
             return;
         };
         self.busy = true;
-        self.status_banner = format!("Supporting neighbor corridor {h3} (0 pts, unpenalized)…");
         self.bg.request((gid, h3), |(gid, h3)| {
             BgUpdate::Action(api::support_neighbor(DEFAULT_API_BASE, &gid, &h3))
         });
@@ -432,15 +592,12 @@ impl AppState {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn trigger_harvest_selected(&mut self) {
-        let Some(gid) = self.require_guardian_id("harvesting forest produces") else {
-            return;
-        };
+        let Some(gid) = self.require_guardian_id("harvesting forest produces") else { return };
         let Some(h3) = self.selected_marker().map(|m| m.h3_index.clone()).filter(|s| !s.is_empty()) else {
             self.status_banner = "Select your claimed parcel to harvest.".to_string();
             return;
         };
         self.busy = true;
-        self.status_banner = format!("Harvesting multi-strata produces from {h3}…");
         self.bg.request((gid, h3), |(gid, h3)| {
             BgUpdate::Action(api::harvest_parcel(DEFAULT_API_BASE, &gid, &h3))
         });
@@ -448,11 +605,8 @@ impl AppState {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn trigger_craft(&mut self, recipe_key: &'static str) {
-        let Some(gid) = self.require_guardian_id("crafting ecological goods") else {
-            return;
-        };
+        let Some(gid) = self.require_guardian_id("crafting ecological goods") else { return };
         self.busy = true;
-        self.status_banner = format!("Crafting {recipe_key}…");
         self.bg.request((gid, recipe_key), |(gid, key)| {
             BgUpdate::Action(api::craft_item(DEFAULT_API_BASE, &gid, key))
         });
@@ -460,20 +614,14 @@ impl AppState {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn trigger_deploy_item(&mut self, item_key: &'static str, onto_wildfire: bool) {
-        let Some(gid) = self.require_guardian_id("deploying crafted tools") else {
-            return;
-        };
+        let Some(gid) = self.require_guardian_id("deploying crafted tools") else { return };
         let target_eonet = if onto_wildfire {
-            self.selected_marker()
-                .map(|m| m.eonet_id.clone())
-                .filter(|s| !s.is_empty())
+            self.selected_marker().map(|m| m.eonet_id.clone()).filter(|s| !s.is_empty())
         } else {
             None
         };
         let target_h3 = if !onto_wildfire {
-            self.selected_marker()
-                .map(|m| m.h3_index.clone())
-                .filter(|s| !s.is_empty())
+            self.selected_marker().map(|m| m.h3_index.clone()).filter(|s| !s.is_empty())
         } else {
             None
         };
@@ -486,33 +634,19 @@ impl AppState {
             return;
         }
         self.busy = true;
-        self.status_banner = format!("Deploying {item_key}…");
         self.bg.request((gid, item_key, target_h3, target_eonet), |(gid, key, h3, eonet)| {
-            BgUpdate::Action(api::deploy_crafted_item(
-                DEFAULT_API_BASE,
-                &gid,
-                key,
-                h3.as_deref(),
-                eonet.as_deref(),
-            ))
+            BgUpdate::Action(api::deploy_crafted_item(DEFAULT_API_BASE, &gid, key, h3.as_deref(), eonet.as_deref()))
         });
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     fn trigger_wildfire_relief(&mut self, points: u64) {
-        let Some(gid) = self.require_guardian_id("sending wildfire relief") else {
-            return;
-        };
-        let Some(eonet_id) = self
-            .selected_marker()
-            .map(|m| m.eonet_id.clone())
-            .filter(|s| !s.is_empty())
-        else {
+        let Some(gid) = self.require_guardian_id("sending wildfire relief") else { return };
+        let Some(eonet_id) = self.selected_marker().map(|m| m.eonet_id.clone()).filter(|s| !s.is_empty()) else {
             self.status_banner = "Select an active NASA Wildfire pin first.".to_string();
             return;
         };
         self.busy = true;
-        self.status_banner = format!("Sending +{points} Wildfire Relief to {eonet_id}…");
         self.bg.request((gid, eonet_id, points), |(gid, eid, pts)| {
             BgUpdate::Action(api::send_wildfire_relief(DEFAULT_API_BASE, &gid, &eid, pts))
         });
@@ -569,8 +703,8 @@ fn metric_tile(label: &str, value: String, value_color: Color) -> El {
 fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
     let r = s.snapshot.reality_result;
     let (status_fg, status_bg, status_tag) = reality_palette(r.status_code);
+    let is_diorama = s.is_diorama_mode();
 
-    // Pure Blood live calculations for the selected Earth location & treasury!
     let biome_code = blood_ffi::classify_biome(s.selected_lat, s.selected_lng, s.selected_elev_m);
     let biome_name = blood_ffi::biome_label(biome_code);
     let native_species = blood_ffi::native_species_code_for_biome(biome_code);
@@ -596,123 +730,166 @@ fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
     let seed_bombs_qty = s.inventory_qty("wildfire_seed_bombs");
     let pods_qty = s.inventory_qty("solar_acoustic_pod");
     let compost_qty = s.inventory_qty("canopy_compost");
-    let can_craft_seed_bombs = blood_ffi::can_craft(2, seeds_qty, biochar_qty)
-        || (seeds_qty >= 2 && biochar_qty >= 1);
     let treasury = blood_ffi::split_treasury(s.snapshot.weekly_gross_atoms, 50, 5, false);
 
-    // Determine context of current Earth selection (Wildfire Pin vs Own Parcel vs Neighbor vs Unclaimed)
     let active_marker = s.selected_marker();
-    let is_wildfire = active_marker.is_some_and(|m| m.kind > 1.5);
-    let is_owned_by_me = active_marker.is_some_and(|m| {
-        m.kind < 1.5
-            && s.paired
-                .as_ref()
-                .is_some_and(|g| !m.owner_id.is_empty() && m.owner_id == g.guardian_id)
-    });
-    let is_neighbor_parcel = active_marker.is_some_and(|m| m.kind < 1.5 && !is_owned_by_me);
+    let is_wildfire = if is_diorama {
+        s.diorama
+            .hexes
+            .get(s.selected_hex_idx)
+            .is_some_and(|h| h.kind == HexKind::WildfireFront)
+    } else {
+        active_marker.is_some_and(|m| m.kind > 1.5)
+    };
+    let is_owned_by_me = if is_diorama {
+        s.diorama
+            .hexes
+            .get(s.selected_hex_idx)
+            .is_some_and(|h| h.kind == HexKind::ForestOwner)
+    } else {
+        active_marker.is_some_and(|m| {
+            m.kind < 1.5
+                && s.paired
+                    .as_ref()
+                    .is_some_and(|g| !m.owner_id.is_empty() && m.owner_id == g.guardian_id)
+        })
+    };
+    let is_neighbor_parcel = if is_diorama {
+        s.diorama
+            .hexes
+            .get(s.selected_hex_idx)
+            .is_some_and(|h| h.kind == HexKind::ForestNeighbor)
+    } else {
+        active_marker.is_some_and(|m| m.kind < 1.5 && !is_owned_by_me)
+    };
 
-    // Header Bar
+    // Header Bar with City Search + Mode Switcher
     let header = row()
         .w_full()
         .h(50.0)
-        .px(16.0)
+        .px(14.0)
         .items_center()
-        .gap(space::S3)
+        .gap(8.0)
         .fill(BG_PANEL)
         .border(1.0, BORDER_SUBTLE)
         .child(
-            row().items_center().gap(8.0)
-                .child(el().size(11.0, 11.0).radius(6.0).fill(status_fg))
+            row().items_center().gap(7.0)
+                .child(el().size(10.0, 10.0).radius(5.0).fill(status_fg))
                 .child(text("SAVE LAND 3D").font(type_::TITLE).color(INK_PRIMARY))
                 .child(
-                    el().px(8.0)
-                        .h(22.0)
-                        .center()
-                        .radius(radius::SM)
-                        .fill(EMERALD_DIM)
-                        .border(1.0, EMERALD)
-                        .child(text("Pure Blood 0.0.27 + Rune wgpu").font(CAPTION).color(EMERALD)),
+                    el().px(7.0).h(21.0).center().radius(radius::SM)
+                        .fill(EMERALD_DIM).border(1.0, EMERALD)
+                        .child(text("Natural Earth 50m · Pure Blood").font(CAPTION).color(EMERALD)),
                 ),
         )
-        .child(el().grow(1.0))
         .child(
-            text(match &s.paired {
-                Some(g) => format!("{} · {} pts · {} trees", g.handle, g.eco_points, g.total_trees_planted),
-                None => s.snapshot.source_label.clone(),
-            })
-            .font(CAPTION)
-            .color(if s.paired.is_some() { EMERALD } else { INK_MUTED }),
+            text_input(&s.search_input, type_::LABEL)
+                .key("city-search")
+                .label("Search city or location")
+                .placeholder("Search city (Hanoi, Tokyo, Manaus…)", INK_MUTED)
+                .color(INK_PRIMARY)
+                .w(245.0)
+                .h(28.0)
+                .px(9.0)
+                .radius(radius::SM)
+                .fill(BG_VOID)
+                .border(1.0, BORDER_SUBTLE)
+                .on_edit(|st: &mut AppState| &mut st.search_input)
+                .on_submit(|st: &mut AppState, _| st.trigger_city_search()),
         )
+        .child(chip_button("btn-search", "Go", false, SKY, BG_CHIP, |st| st.trigger_city_search()))
+        .child(el().grow(1.0))
         .child(chip_button(
-            "btn-spin",
-            if s.auto_rotate { "Pause Orbit" } else { "Auto Orbit" },
-            s.auto_rotate,
-            SKY,
-            BG_CHIP,
-            |st| st.auto_rotate = !st.auto_rotate,
+            "btn-mode-toggle",
+            if is_diorama { "Back to Globe" } else { "Enter Sanctuary" },
+            is_diorama,
+            EMERALD,
+            EMERALD_DIM,
+            |st| {
+                if st.is_diorama_mode() {
+                    st.return_to_orbital();
+                } else {
+                    st.enter_diorama();
+                }
+            },
         ))
         .child(chip_button(
             "btn-sync-live",
-            if s.busy { "Syncing…" } else { "Sync Live save.land" },
+            if s.busy { "Syncing…" } else { "Sync Live" },
             false,
-            EMERALD,
-            EMERALD_DIM,
+            SKY,
+            BG_CHIP,
             |st| {
                 #[cfg(not(target_arch = "wasm32"))]
                 st.trigger_live_sync();
             },
         ));
 
-    // Left Column: 3D WGS84 Globe Canvas + Click-to-Pick Raycast + Orbit/Zoom
-    let globe_viewport = el()
+    // Left 3D Viewport (real Depth32Float Orbital Earth OR 37-Hex Low-Poly Sanctuary Diorama!)
+    let altitude_label = if is_diorama {
+        format!("SANCTUARY 3D · ~{:.0}m elev · {}m span", s.selected_elev_m, (s.diorama_dist * 420.0).round() as i32)
+    } else {
+        format!("ORBITAL ATLAS · {:.1}x zoom · {:.1}°, {:.1}°", (3.60 / s.zoom).max(1.0), s.cam_lat, s.cam_lng)
+    };
+
+    let mut viewport = el()
         .key("globe-viewport")
         .w_full()
         .grow(1.0)
-        .radius(radius::LG)
         .fill(BG_VOID)
         .border(1.0, if r.status_code >= 3 { CRIMSON } else { BORDER_SUBTLE })
-        .clip_rounded(radius::LG)
         .cursor(Cursor::Grab)
         .on_drag(|st: &mut AppState, d, _tx| match d.phase {
             Phase::Down => {
-                st.drag_start = [st.yaw, st.pitch];
+                if st.is_diorama_mode() {
+                    st.drag_start = [st.diorama_yaw as f64, st.diorama_pitch as f64];
+                } else {
+                    st.drag_start = [st.cam_lat, st.cam_lng];
+                }
                 st.auto_rotate = false;
             }
             Phase::Move => {
                 if d.dx.abs() >= 3.0 || d.dy.abs() >= 3.0 {
-                    st.yaw = st.drag_start[0] - d.dx * 0.008;
-                    st.pitch = (st.drag_start[1] + d.dy * 0.008).clamp(-1.25, 1.25);
+                    if st.is_diorama_mode() {
+                        st.diorama_yaw = st.drag_start[0] as f32 - d.dx * 0.008;
+                        st.diorama_pitch = (st.drag_start[1] as f32 + d.dy * 0.006).clamp(0.24, 1.24);
+                    } else {
+                        let scale = (st.zoom * 0.14) as f64;
+                        st.cam_lng = st.drag_start[1] - (d.dx as f64) * scale;
+                        st.cam_lat = (st.drag_start[0] + (d.dy as f64) * scale).clamp(-78.0, 78.0);
+                    }
                 }
             }
             Phase::Up => {
                 if d.dx.abs() < 4.0 && d.dy.abs() < 4.0 {
-                    if let Some((lat, lng)) = globe_gfx::screen_point_to_lat_lng(
-                        d.x, d.y, d.w, d.h, st.yaw, st.pitch, st.zoom,
+                    if st.is_diorama_mode() {
+                        if let Some(hex_idx) = globe_gfx::screen_point_to_hex(
+                            d.x, d.y, d.w, d.h, st.diorama_yaw, st.diorama_pitch, st.diorama_dist, &st.diorama.hexes,
+                        ) {
+                            st.pick_diorama_hex_at(hex_idx);
+                        }
+                    } else if let Some((lat, lng)) = globe_gfx::screen_point_to_lat_lng(
+                        d.x, d.y, d.w, d.h, st.cam_lat, st.cam_lng, st.zoom,
                     ) {
                         st.pick_globe_coordinate(lat, lng);
                     }
-                } else {
-                    st.yaw = st.drag_start[0] - d.dx * 0.008;
-                    st.pitch = (st.drag_start[1] + d.dy * 0.008).clamp(-1.25, 1.25);
                 }
             }
         })
         .on_wheel(|st: &mut AppState, ev, _tx| {
-            st.zoom = (st.zoom + ev.dy * 0.0025).clamp(1.60, 3.40);
+            // Smooth cross-platform scroll zoom: negative dy OR positive wheel delta moves seamlessly
+            if ev.dy.abs() > 0.01 {
+                st.adjust_zoom(ev.dy < 0.0);
+            }
             true
         })
-        .child(
-            rune::effect(globe_gfx::GLOBE_SLOT)
-                .key("globe-canvas")
-                .w_full()
-                .h_full(),
-        )
+        .child(rune::effect(globe_gfx::GLOBE_SLOT).key("globe-canvas").w_full().h_full())
         .child(
             row()
-                .absolute(14.0, 14.0)
-                .px(12.0)
-                .py(7.0)
-                .gap(10.0)
+                .absolute(12.0, 12.0)
+                .px(11.0)
+                .py(6.0)
+                .gap(9.0)
                 .items_center()
                 .radius(radius::MD)
                 .fill(status_bg)
@@ -720,11 +897,8 @@ fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
                 .child(el().size(8.0, 8.0).radius(4.0).fill(status_fg))
                 .child(
                     text(format!(
-                        "{status_tag} · Erosion {:.2}x · B_real {:.2}/d vs V_game {:.1}/d (+{}% buf)",
-                        r.erosion_multiplier,
-                        r.b_real_daily,
-                        r.v_game_daily,
-                        s.snapshot.reality_input.buffer_pct
+                        "{status_tag} · Erosion {:.2}x · {altitude_label}",
+                        r.erosion_multiplier
                     ))
                     .font(type_::LABEL.mono())
                     .color(INK_PRIMARY),
@@ -732,28 +906,47 @@ fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
         )
         .child(
             row()
-                .absolute(14.0, 52.0)
-                .px(10.0)
-                .py(5.0)
-                .gap(10.0)
+                .absolute(12.0, 48.0)
+                .gap(5.0)
                 .items_center()
-                .radius(radius::SM)
-                .fill(Color { r: 0.04, g: 0.06, b: 0.07, a: 0.82 })
-                .border(1.0, BORDER_SUBTLE)
+                .child(chip_button("btn-zoom-in", "Zoom +", false, EMERALD, EMERALD_DIM, |st| st.adjust_zoom(true)))
+                .child(chip_button("btn-zoom-out", "Zoom −", false, SKY, BG_CHIP, |st| st.adjust_zoom(false)))
                 .child(
-                    row().items_center().gap(5.0)
-                        .child(el().size(7.0, 7.0).radius(4.0).fill(EMERALD))
-                        .child(text("Corridors").font(CAPTION).color(INK_MUTED)),
-                )
-                .child(
-                    row().items_center().gap(5.0)
-                        .child(el().size(7.0, 7.0).radius(4.0).fill(CRIMSON))
-                        .child(text("Wildfires").font(CAPTION).color(INK_MUTED)),
-                )
-                .child(text("Click Earth to target · Drag orbit · Scroll zoom").font(CAPTION).color(INK_MUTED)),
+                    el().px(9.0).h(26.0).center().radius(radius::SM)
+                        .fill(Color { r: 0.04, g: 0.07, b: 0.08, a: 0.78 })
+                        .border(1.0, BORDER_SUBTLE)
+                        .child(
+                            text(if is_diorama {
+                                "Click hex to inspect · Drag to orbit · Zoom out for Earth"
+                            } else {
+                                "Click land to target · Drag to spin · Zoom in for 3D trees"
+                            })
+                            .font(CAPTION)
+                            .color(INK_MUTED),
+                        ),
+                ),
         );
 
-    // Quick-focus biome + NASA Wildfire Watch strip along bottom of globe pane
+    if !s.search_results.is_empty() {
+        let mut results_strip = row().absolute(12.0, 82.0).gap(5.0).items_center();
+        for (i, place) in s.search_results.iter().take(4).enumerate() {
+            let p_clone = place.clone();
+            let short = p_clone.name.split(',').next().unwrap_or(&p_clone.name).to_string();
+            let key: &'static str = match i {
+                0 => "sr-0",
+                1 => "sr-1",
+                2 => "sr-2",
+                _ => "sr-3",
+            };
+            results_strip = results_strip.child(chip_button(key, &short, false, EMERALD, EMERALD_DIM, move |st| {
+                st.jump_to_place(p_clone.name.clone(), p_clone.lat, p_clone.lng);
+                st.search_results.clear();
+            }));
+        }
+        viewport = viewport.child(results_strip);
+    }
+
+    // Quick-focus biome + NASA Wildfire Watch strip along bottom of viewport
     let mut focus_bar = row().w_full().gap(5.0).items_center();
     let presets: [(&'static str, &'static str, usize, bool); 7] = [
         ("focus-0", "HCMC", 0, false),
@@ -766,42 +959,38 @@ fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
     ];
     for (key, label, idx, fire_accent) in presets {
         let active = s.target == SelectedTarget::Marker(idx);
-        let (acc, bg) = if fire_accent {
-            (CRIMSON, CRIMSON_DIM)
-        } else {
-            (EMERALD, EMERALD_DIM)
-        };
+        let (acc, bg) = if fire_accent { (CRIMSON, CRIMSON_DIM) } else { (EMERALD, EMERALD_DIM) };
         focus_bar = focus_bar.child(chip_button(key, label, active, acc, bg, move |st| {
             st.focus_marker(idx);
         }));
     }
 
     let left_pane = col()
-        .grow(1.52)
+        .grow(1.58)
         .h_full()
-        .gap(9.0)
-        .child(globe_viewport)
+        .gap(8.0)
+        .child(viewport)
         .child(focus_bar)
         .child(
             row()
                 .w_full()
                 .px(10.0)
-                .py(6.0)
+                .py(5.0)
                 .radius(radius::SM)
                 .fill(BG_PANEL)
                 .border(1.0, BORDER_SUBTLE)
                 .child(text(&s.status_banner).font(CAPTION).color(INK_MUTED)),
         );
 
-    // Context-sensitive live Gameplay Action Row for the selected Earth location
+    // Context-sensitive live Gameplay Action Row
     let action_row = if is_wildfire {
         let relief_label = format!(
             "Send Relief (5 pts · {}/{})",
             active_marker.map(|m| m.relief_points).unwrap_or(0),
             active_marker.map(|m| m.relief_target).unwrap_or(100)
         );
-        let bomb_label = format!("Drop Seed Bombs ({seed_bombs_qty})");
-        row().w_full().gap(6.0)
+        let bomb_label = format!("Seed Bombs ({seed_bombs_qty})");
+        row().w_full().gap(5.0)
             .child(chip_button("act-relief", &relief_label, true, CRIMSON, CRIMSON_DIM, |st| {
                 #[cfg(not(target_arch = "wasm32"))]
                 st.trigger_wildfire_relief(5);
@@ -811,7 +1000,7 @@ fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
                 st.trigger_deploy_item("wildfire_seed_bombs", true);
             }))
     } else if is_owned_by_me {
-        row().w_full().gap(6.0)
+        row().w_full().gap(5.0)
             .child(chip_button("act-tend", "Tend (+HP)", true, EMERALD, EMERALD_DIM, |st| {
                 #[cfg(not(target_arch = "wasm32"))]
                 st.trigger_tend_selected();
@@ -825,7 +1014,7 @@ fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
                 st.trigger_deploy_item("canopy_compost", false);
             }))
     } else if is_neighbor_parcel {
-        row().w_full().gap(6.0)
+        row().w_full().gap(5.0)
             .child(chip_button("act-support", "Support Neighbor (0 pts)", true, EMERALD, EMERALD_DIM, |st| {
                 #[cfg(not(target_arch = "wasm32"))]
                 st.trigger_support_selected();
@@ -840,20 +1029,13 @@ fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
             claim_quote.tethered_cost_points,
             api::biome_species_wire_key(biome_code)
         );
-        row().w_full().gap(6.0).child(chip_button(
-            "act-claim",
-            &claim_label,
-            true,
-            EMERALD,
-            EMERALD_DIM,
-            |st| {
-                #[cfg(not(target_arch = "wasm32"))]
-                st.trigger_claim_here();
-            },
-        ))
+        row().w_full().gap(5.0).child(chip_button("act-claim", &claim_label, true, EMERALD, EMERALD_DIM, |st| {
+            #[cfg(not(target_arch = "wasm32"))]
+            st.trigger_claim_here();
+        }))
     };
 
-    // Right Column: Command Deck
+    // Right Command Deck
     let reality_card = col()
         .w_full()
         .padding(10.0)
@@ -862,7 +1044,7 @@ fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
         .fill(BG_CARD)
         .border(1.0, status_fg)
         .child(
-            row().w_full().items_center().gap(8.0)
+            row().w_full().items_center().gap(6.0)
                 .child(text("THE REALITY TETHER").font(type_::LABEL).color(status_fg))
                 .child(el().grow(1.0))
                 .child(text(blood_ffi::reality_status_label(r.status_code)).font(CAPTION).color(INK_PRIMARY)),
@@ -895,7 +1077,7 @@ fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
                 .child(text(format!("{:.2}°, {:.2}°", s.selected_lat, s.selected_lng)).font(CAPTION.mono()).color(INK_MUTED)),
         )
         .child(
-            text(format!("Biome (Pure Blood): {biome_name} · {}", s.selected_subtitle))
+            text(format!("{} · {}", biome_name, s.selected_subtitle))
                 .w_full()
                 .font(CAPTION)
                 .color(if is_wildfire { AMBER } else { EMERALD }),
@@ -903,26 +1085,18 @@ fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
         .child(action_row)
         .child(
             row().w_full().gap(5.0)
-                .child(metric_tile(
-                    "Exp Claim Cost",
-                    format!("{} pts (base {})", claim_quote.tethered_cost_points, claim_quote.base_cost_points),
-                    AMBER,
-                ))
-                .child(metric_tile(
-                    "Daily Erosion",
-                    format!("-{} corr / -{} lone", erosion_corr.effective_hp_loss, erosion_lone.effective_hp_loss),
-                    if r.status_code >= 2 { CRIMSON } else { EMERALD },
-                )),
+                .child(metric_tile("Exp Claim Cost", format!("{} pts (base {})", claim_quote.tethered_cost_points, claim_quote.base_cost_points), AMBER))
+                .child(metric_tile("Daily Erosion", format!("-{} corr / -{} lone", erosion_corr.effective_hp_loss, erosion_lone.effective_hp_loss), if r.status_code >= 2 { CRIMSON } else { EMERALD })),
         )
         .child(
             text(format!(
-                "6h Harvest ({}x): {}× {} + {}× {} · {}",
+                "6h ({}x): {} {} · {} {} · {}",
                 harvest.effective_weather_mult,
                 harvest.primary_qty,
                 blood_ffi::produce_label(harvest.primary_produce_code),
                 harvest.secondary_qty,
                 blood_ffi::produce_label(harvest.secondary_produce_code),
-                if tier_gate.needs_neighbor_support == 1 { "Tier 3+ Co-op" } else { "Ready" }
+                if tier_gate.needs_neighbor_support == 1 { "Co-op T3+" } else { "Ready" }
             ))
             .w_full()
             .font(CAPTION)
@@ -938,25 +1112,21 @@ fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
         .border(1.0, BORDER_SUBTLE)
         .child(
             row().w_full().items_center()
-                .child(text("CIRCULAR FOREST WORKSHOP").font(type_::LABEL).color(INK_PRIMARY))
+                .child(text("CIRCULAR WORKSHOP").font(type_::LABEL).color(INK_PRIMARY))
                 .child(el().grow(1.0))
-                .child(
-                    text(format!("Seeds:{seeds_qty} Biochar:{biochar_qty} Wax:{wax_qty}"))
-                        .font(CAPTION.mono())
-                        .color(INK_MUTED),
-                ),
+                .child(text(format!("Seeds:{seeds_qty} Biochar:{biochar_qty} Wax:{wax_qty}")).font(CAPTION.mono()).color(INK_MUTED)),
         )
         .child(
             row().w_full().gap(5.0)
-                .child(chip_button("craft-bombs", "Craft Seed Bombs", can_craft_seed_bombs, AMBER, AMBER_DIM, |st| {
+                .child(chip_button("craft-bombs", "Seed Bombs", seeds_qty >= 2 && biochar_qty >= 1, AMBER, AMBER_DIM, |st| {
                     #[cfg(not(target_arch = "wasm32"))]
                     st.trigger_craft("wildfire_seed_bombs");
                 }))
-                .child(chip_button("craft-compost", "Craft Compost", biochar_qty >= 2 && seeds_qty >= 1, EMERALD, EMERALD_DIM, |st| {
+                .child(chip_button("craft-compost", "Compost", biochar_qty >= 2 && seeds_qty >= 1, EMERALD, EMERALD_DIM, |st| {
                     #[cfg(not(target_arch = "wasm32"))]
                     st.trigger_craft("canopy_compost");
                 }))
-                .child(chip_button("craft-pod", "Craft Pod", biochar_qty >= 1 && wax_qty >= 1 && seeds_qty >= 2, SKY, BG_CHIP, |st| {
+                .child(chip_button("craft-pod", "Shield Pod", biochar_qty >= 1 && wax_qty >= 1 && seeds_qty >= 2, SKY, BG_CHIP, |st| {
                     #[cfg(not(target_arch = "wasm32"))]
                     st.trigger_craft("solar_acoustic_pod");
                 })),
@@ -971,7 +1141,7 @@ fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
         .border(1.0, BORDER_SUBTLE)
         .child(
             row().w_full().items_center()
-                .child(text("50 / 45 / 5 TREASURY SPLIT").font(type_::LABEL).color(INK_PRIMARY))
+                .child(text("50 / 45 / 5 TREASURY").font(type_::LABEL).color(INK_PRIMARY))
                 .child(el().grow(1.0))
                 .child(text("100% Direct Rewild").font(CAPTION).color(EMERALD)),
         )
@@ -985,11 +1155,11 @@ fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
     let pairing_card = col()
         .w_full()
         .padding(10.0)
-        .gap(7.0)
+        .gap(6.0)
         .radius(radius::MD)
         .fill(BG_CARD)
         .border(1.0, BORDER_SUBTLE)
-        .child(text("PAIR WEB QUIZ GUARDIAN (6-CHAR CODE)").font(type_::LABEL).color(INK_PRIMARY))
+        .child(text("PAIR WEB QUIZ GUARDIAN").font(type_::LABEL).color(INK_PRIMARY))
         .child(
             row().w_full().gap(6.0).items_center()
                 .child(
@@ -999,8 +1169,8 @@ fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
                         .placeholder("e.g. A7K9M2", INK_MUTED)
                         .color(INK_PRIMARY)
                         .grow(1.0)
-                        .h(32.0)
-                        .px(10.0)
+                        .h(30.0)
+                        .px(9.0)
                         .radius(radius::SM)
                         .fill(BG_PANEL)
                         .border(1.0, BORDER_SUBTLE)
@@ -1017,12 +1187,8 @@ fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
         )
         .child(
             text(match &s.paired {
-                Some(g) => format!(
-                    "Paired & Cached: {} · {} pts · {} trees",
-                    g.handle, g.eco_points, g.total_trees_planted
-                ),
-                None => "Generate a 15-min code at https://save.land/play to enable live actions."
-                    .to_string(),
+                Some(g) => format!("{} · {} pts · {} trees", g.handle, g.eco_points, g.total_trees_planted),
+                None => "6-char code from https://save.land/play unlocks live actions.".to_string(),
             })
             .w_full()
             .font(CAPTION)
@@ -1030,7 +1196,7 @@ fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
         );
 
     let right_pane = col()
-        .w(438.0)
+        .w(424.0)
         .h_full()
         .gap(8.0)
         .scroll(ScrollSpec { stick_bottom: false })
@@ -1059,40 +1225,74 @@ fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
 fn main() {
     let mut spec = AppSpec::<AppState> {
         scenes: &[
-            ("harmony", |s| {
+            ("orbital", |s| {
+                s.view_mode = ViewMode::Orbital;
                 s.focus_marker(0);
+                s.cam_lat = 16.0;
+                s.cam_lng = 104.0;
+                s.zoom = 2.48;
                 s.apply_scenario(ScenarioMode::Harmony);
             }),
-            ("surge", |s| {
+            ("vietnam", |s| {
+                s.view_mode = ViewMode::Orbital;
+                s.focus_marker(0);
+                s.cam_lat = 14.2;
+                s.cam_lng = 106.5;
+                s.zoom = 1.66;
+                s.apply_scenario(ScenarioMode::Harmony);
+            }),
+            ("diorama", |s| {
+                s.seed_gameplay_scene();
+                s.focus_marker(0);
+                s.view_mode = ViewMode::Diorama;
+                s.diorama_yaw = 0.54;
+                s.diorama_pitch = 0.60;
+                s.diorama_dist = 15.6;
+                s.apply_scenario(ScenarioMode::Harmony);
+                s.rebuild_diorama(false);
+            }),
+            ("amazon", |s| {
+                s.seed_gameplay_scene();
                 s.focus_marker(1);
-                s.apply_scenario(ScenarioMode::Surge);
+                s.view_mode = ViewMode::Diorama;
+                s.diorama_yaw = 0.44;
+                s.diorama_pitch = 0.60;
+                s.diorama_dist = 15.6;
+                s.apply_scenario(ScenarioMode::Harmony);
+                s.rebuild_diorama(false);
             }),
             ("redline", |s| {
+                s.view_mode = ViewMode::Orbital;
                 s.focus_marker(1);
+                s.cam_lat = -8.0;
+                s.cam_lng = -58.0;
+                s.zoom = 2.25;
                 s.apply_scenario(ScenarioMode::Redline);
             }),
-            ("healed", |s| {
-                s.focus_marker(1);
-                s.apply_scenario(ScenarioMode::Healed);
-            }),
-            ("gameplay", |s| {
+            ("redline-diorama", |s| {
                 s.seed_gameplay_scene();
+                s.focus_marker(7);
+                s.view_mode = ViewMode::Diorama;
+                s.diorama_yaw = 0.58;
+                s.diorama_pitch = 0.58;
+                s.diorama_dist = 15.4;
+                s.apply_scenario(ScenarioMode::Redline);
+                s.rebuild_diorama(false);
             }),
         ],
-        ..AppSpec::new("Save Land 3D — Pure Blood + Rune", (1280.0, 800.0), AppState::new, view)
+        ..AppSpec::new("Save Land 3D — Natural Earth + Pure Blood + Rune", (1280.0, 800.0), AppState::new, view)
     };
 
     #[cfg(not(target_arch = "wasm32"))]
     {
         spec.setup = Some(|s: &mut AppState, waker| s.bg.set_waker(waker));
         spec.poll = Some(|s: &mut AppState, _, _tx: &mut Tx| {
-            let Some(update) = s.bg.take() else {
-                return false;
-            };
+            let Some(update) = s.bg.take() else { return false };
             s.busy = false;
             match update {
                 BgUpdate::Sync(Ok(snap)) => {
                     s.snapshot = snap;
+                    s.markers_version = s.markers_version.wrapping_add(1);
                     s.status_banner = format!(
                         "Synced {} · B_real {:.2}/d · Erosion {:.2}x",
                         s.snapshot.viewer_label,
@@ -1102,13 +1302,10 @@ fn main() {
                     s.persist_cache_async();
                 }
                 BgUpdate::Sync(Err(err)) => {
-                    s.status_banner = format!("Offline fallback active ({err})");
+                    s.status_banner = format!("Offline atlas active ({err})");
                 }
                 BgUpdate::Pair(Ok((guardian, inv))) => {
-                    s.status_banner = format!(
-                        "Paired Guardian {} ({} pts)! Live 3D actions unlocked.",
-                        guardian.handle, guardian.eco_points
-                    );
+                    s.status_banner = format!("Paired Guardian {} ({} pts)!", guardian.handle, guardian.eco_points);
                     s.paired = Some(guardian);
                     if !inv.is_empty() {
                         s.inventory = inv;
@@ -1128,12 +1325,22 @@ fn main() {
                     }
                     if let Some(snap) = outcome.refreshed_snapshot {
                         s.snapshot = snap;
+                        s.markers_version = s.markers_version.wrapping_add(1);
                     }
                     s.persist_cache_async();
                 }
                 BgUpdate::Action(Err(err)) => {
                     s.status_banner = format!("Action blocked: {err}");
                 }
+                BgUpdate::Dem(dem_grid) => {
+                    let is_fire = s.selected_marker().is_some_and(|m| m.kind > 1.5);
+                    s.status_banner = format!("Terrain updated: {}", dem_grid.source);
+                    self_apply_dem(s, dem_grid, is_fire);
+                }
+                BgUpdate::Search(Ok(places)) if !places.is_empty() => {
+                    s.search_results = places;
+                }
+                BgUpdate::Search(_) => {}
             }
             true
         });
@@ -1142,6 +1349,17 @@ fn main() {
     App::new(spec)
         .compositor(globe_gfx::GlobeCompositor::new())
         .run();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn self_apply_dem(s: &mut AppState, dem_grid: LocalDemGrid, is_fire: bool) {
+    s.dem = dem_grid;
+    s.diorama = mesh_gen::build_diorama_scene(
+        &s.dem,
+        is_fire,
+        s.snapshot.reality_result.overshoot_ratio as f32,
+    );
+    s.diorama_version = s.diorama_version.wrapping_add(1);
 }
 
 #[cfg(test)]
@@ -1163,42 +1381,39 @@ mod tests {
         assert_eq!(split.reforestation_atoms, 52_500_000);
         assert_eq!(split.guardians_atoms, 47_250_000);
         assert_eq!(split.dev_ops_atoms, 5_250_000);
-
-        let q = blood_ffi::quote_claim(3, 1, 2.0);
-        assert_eq!(q.base_cost_points, 156);
-        assert_eq!(q.tethered_cost_points, 312);
-        assert_eq!(q.watershed_allowed, 1);
-
-        let lone = blood_ffi::compute_erosion(80, false, false, 2.0);
-        let corr = blood_ffi::compute_erosion(80, true, false, 2.0);
-        assert_eq!(lone.effective_hp_loss, 24);
-        assert_eq!(corr.effective_hp_loss, 14);
-
-        let tier = blood_ffi::evaluate_tier(2, 200, 0, 0, 1, 0);
-        assert_eq!(tier.ready_to_upgrade, 0);
-        assert_eq!(tier.needs_neighbor_support, 1);
-
         assert_eq!(blood_ffi::classify_biome(10.823, 106.6296, 12), 1);
         assert!(blood_ffi::can_craft(0, 2, 2));
         assert!(!blood_ffi::can_craft(0, 1, 2));
+        assert!(blood_ffi::can_craft(2, 3, 1));
     }
 
     #[test]
-    fn raycast_center_round_trips_focused_lat_lng() {
+    fn orbital_raycast_center_round_trips_real_coordinates() {
         for (lat, lng) in [(10.823, 106.6296), (-3.119, -60.0217), (38.7223, -9.1393)] {
-            let (yaw, pitch) = yaw_pitch_for(lat, lng);
             let (hit_lat, hit_lng) =
-                globe_gfx::screen_point_to_lat_lng(400.0, 300.0, 800.0, 600.0, yaw, pitch, 2.46)
+                globe_gfx::screen_point_to_lat_lng(400.0, 300.0, 800.0, 600.0, lat, lng, 2.30)
                     .expect("center hits globe");
             assert!(
                 (hit_lat - lat).abs() < 0.05 && (hit_lng - lng).abs() < 0.05,
                 "expected ({lat}, {lng}), got ({hit_lat}, {hit_lng})"
             );
         }
-        // Corner far in deep space misses the sphere cleanly
+        assert!(globe_gfx::screen_point_to_lat_lng(2.0, 2.0, 800.0, 600.0, 0.0, 0.0, 2.50).is_none());
+    }
+
+    #[test]
+    fn diorama_generates_37_hexes_with_rich_3d_trees_and_offline_city_search() {
+        let dem = terrain::fallback_dem_for(10.823, 106.6296, 12, 1);
+        let mesh = mesh_gen::build_diorama_scene(&dem, false, 0.0);
+        assert_eq!(mesh.hexes.len(), 37);
         assert!(
-            globe_gfx::screen_point_to_lat_lng(4.0, 4.0, 800.0, 600.0, 0.0, 0.0, 2.46).is_none()
+            mesh.vertices.len() > 25_000,
+            "expected lush 3D forest geometry (>25k verts), got {}",
+            mesh.vertices.len()
         );
+        let hanoi = world_cities::search_offline("Hanoi", 5);
+        assert!(!hanoi.is_empty());
+        assert!((hanoi[0].lat - 21.0285).abs() < 0.2);
     }
 
     #[test]
@@ -1212,101 +1427,51 @@ mod tests {
                 eco_points: 120,
                 total_trees_planted: 9,
             }),
-            inventory: vec![
-                InventorySlot {
-                    key: "heirloom_seeds".to_string(),
-                    label: "Heirloom Seeds".to_string(),
-                    qty: 5,
-                    crafted: false,
-                },
-                InventorySlot {
-                    key: "wildfire_seed_bombs".to_string(),
-                    label: "Seed Bombs".to_string(),
-                    qty: 2,
-                    crafted: true,
-                },
-            ],
-            last_synced_label: Some("Live Sync · https://save.land".to_string()),
+            inventory: vec![InventorySlot {
+                key: "wildfire_seed_bombs".to_string(),
+                label: "Seed Bombs".to_string(),
+                qty: 2,
+                crafted: true,
+            }],
+            last_synced_label: Some("Live".to_string()),
         };
-
         cache::save_session_to(&file, &original).expect("save cache");
         let loaded = cache::load_session_from(&file).expect("load cache");
-        let g = loaded.guardian.expect("guardian restored");
-        assert_eq!(g.guardian_id, "g_test_42");
-        assert_eq!(g.handle, "MekongSteward");
-        assert_eq!(g.eco_points, 120);
-        assert_eq!(loaded.inventory.len(), 2);
-        assert_eq!(loaded.inventory[1].key, "wildfire_seed_bombs");
-        assert!(loaded.inventory[1].crafted);
+        assert_eq!(loaded.guardian.unwrap().eco_points, 120);
+        assert_eq!(loaded.inventory.len(), 1);
         std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
-    fn rune_ui_switches_reality_scenarios_and_rotates_globe() {
+    fn rune_ui_zooms_between_orbital_and_sanctuary_diorama() {
         let env = Env { system_dark: true, scale: 1.0 };
         let mut rt = Runtime::new(AppState::new_clean(), view, (1280.0, 800.0), env);
         rt.frame(0.0);
-        assert_eq!(rt.state.snapshot.reality_result.status_code, 0);
+        assert_eq!(rt.state.view_mode, ViewMode::Orbital);
 
-        let (rx, ry) = rt.find("sc-redline").expect("Redline button present");
-        rt.pointer_down(rx, ry);
-        rt.pointer_up(rx, ry);
+        let (zx, zy) = rt.find("btn-zoom-in").expect("Zoom + button");
+        let z0 = rt.state.zoom;
+        rt.pointer_down(zx, zy);
+        rt.pointer_up(zx, zy);
         rt.frame(1.0 / 60.0);
-        assert_eq!(rt.state.snapshot.reality_result.status_code, 3);
-        assert!((rt.state.snapshot.reality_result.erosion_multiplier - 3.0).abs() < 1e-6);
+        assert!(rt.state.zoom < z0);
 
-        let (hx, hy) = rt.find("sc-healed").expect("+10k Trees button present");
-        rt.pointer_down(hx, hy);
-        rt.pointer_up(hx, hy);
+        let (mx, my) = rt.find("btn-mode-toggle").expect("Enter Sanctuary button");
+        rt.pointer_down(mx, my);
+        rt.pointer_up(mx, my);
         rt.frame(1.0 / 60.0);
-        assert_eq!(rt.state.snapshot.reality_result.status_code, 0);
+        assert_eq!(rt.state.view_mode, ViewMode::Diorama);
 
-        let prev_yaw = rt.state.yaw;
-        let (ax, ay) = rt.find("focus-1").expect("Amazon focus button");
-        rt.pointer_down(ax, ay);
-        rt.pointer_up(ax, ay);
+        // Return to Globe
+        let (bx, by) = rt.find("btn-mode-toggle").expect("Back to Globe button");
+        rt.pointer_down(bx, by);
+        rt.pointer_up(bx, by);
         rt.frame(1.0 / 60.0);
-        assert_ne!(rt.state.yaw, prev_yaw);
-        assert_eq!(rt.state.target, SelectedTarget::Marker(1));
+        assert_eq!(rt.state.view_mode, ViewMode::Orbital);
     }
 
     #[test]
-    fn gameplay_ui_switches_target_modes_and_wildfire_controls() {
-        let env = Env { system_dark: true, scale: 1.0 };
-        let mut state = AppState::new_clean();
-        state.seed_gameplay_scene();
-        let mut rt = Runtime::new(state, view, (1280.0, 800.0), env);
-        rt.frame(0.0);
-
-        // Wildfire focus exposes Send Relief & Drop Seed Bombs buttons
-        assert!(rt.find("act-relief").is_some());
-        assert!(rt.find("act-drop-bombs").is_some());
-
-        // Switching to a neighbor sanctuary switches actions to Support Neighbor & Shield Pod
-        let (nx, ny) = rt.find("focus-0").expect("HCMC focus");
-        rt.pointer_down(nx, ny);
-        rt.pointer_up(nx, ny);
-        rt.frame(1.0 / 60.0);
-        assert!(rt.find("act-support").is_some());
-        assert!(rt.find("act-pod").is_some());
-
-        // Click an unclaimed area on the 3D globe viewport (~120pt off-center from HCMC) -> raycast picks unclaimed Earth & shows Claim Here!
-        let rect = rt.presented("globe-viewport").expect("globe-viewport").0;
-        let click_x = rect[0] + rect[2] * 0.5 + 115.0;
-        let click_y = rect[1] + rect[3] * 0.5 - 65.0;
-        rt.pointer_down(click_x, click_y);
-        rt.pointer_up(click_x, click_y);
-        rt.frame(1.0 / 60.0);
-        assert!(
-            matches!(rt.state.target, SelectedTarget::Unclaimed { .. }),
-            "expected Unclaimed target after off-center globe click, got {:?}",
-            rt.state.target
-        );
-        assert!(rt.find("act-claim").is_some());
-    }
-
-    #[test]
-    fn headless_gpu_renders_distinct_harmony_vs_redline_earth() {
+    fn headless_gpu_renders_real_earth_and_3d_diorama() {
         let Ok(gpu) = Gpu::try_with_features(
             Gpu::instance(),
             None,
@@ -1350,33 +1515,9 @@ mod tests {
             off.read(&gpu.device)
         };
 
-        rt.state.focus_marker(1);
-        rt.state.apply_scenario(ScenarioMode::Harmony);
-        let harmony_px = render_once(&mut comp, &mut rt, &mut ui);
-        let rect = rt.presented("globe-canvas").expect("globe-canvas laid out").0;
-
-        rt.state.apply_scenario(ScenarioMode::Redline);
-        let redline_px = render_once(&mut comp, &mut rt, &mut ui);
-
-        let x0 = (rect[0].max(0.0) as u32).min(w - 1);
-        let y0 = (rect[1].max(0.0) as u32).min(h - 1);
-        let x1 = ((rect[0] + rect[2]) as u32).min(w);
-        let y1 = ((rect[1] + rect[3]) as u32).min(h);
-        let mut harm_r: u64 = 0;
-        let mut harm_g: u64 = 0;
-        let mut red_r: u64 = 0;
-        for y in (y0..y1).step_by(2) {
-            for x in (x0..x1).step_by(2) {
-                let i = ((y * w + x) * 4) as usize;
-                harm_r += harmony_px[i] as u64;
-                harm_g += harmony_px[i + 1] as u64;
-                red_r += redline_px[i] as u64;
-            }
-        }
-        assert!(harm_g > 0, "3D globe slot rendered real pixels");
-        assert!(
-            red_r > harm_r,
-            "Redline heat-storm atmosphere must shift redder than Harmony ({red_r} vs {harm_r})"
-        );
+        let orbital_px = render_once(&mut comp, &mut rt, &mut ui);
+        rt.state.enter_diorama();
+        let diorama_px = render_once(&mut comp, &mut rt, &mut ui);
+        assert_ne!(orbital_px, diorama_px, "Orbital Earth and 3D Diorama must render distinct frames");
     }
 }

@@ -794,3 +794,43 @@ pub fn send_wildfire_relief(
         refreshed_snapshot,
     })
 }
+
+#[derive(Clone, Debug)]
+pub struct SearchPlace {
+    pub name: String,
+    pub lat: f64,
+    pub lng: f64,
+}
+
+/// Queries live `https://save.land/api/globe/search?q=...` (and supplements with offline cities).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn search_places(base_url: &str, raw_query: &str) -> Result<Vec<SearchPlace>, String> {
+    let q = raw_query.trim();
+    if q.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut encoded = String::with_capacity(q.len() * 2);
+    for b in q.bytes() {
+        if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' {
+            encoded.push(b as char);
+        } else if b == b' ' {
+            encoded.push('+');
+        } else {
+            encoded.push_str(&format!("%{b:02X}"));
+        }
+    }
+    let body = get_json_checked(base_url, &format!("/api/globe/search?q={encoded}"))?;
+    let doc = rune_json::parse(&body).map_err(|e| format!("Parse search response: {e}"))?;
+    let mut results = Vec::new();
+    if let Some(arr) = doc.root().get("results").and_then(|r| r.iter_array()) {
+        for item in arr.take(5) {
+            let name = json_str(item, "name", "");
+            let lat = json_f64(item, "lat", 0.0);
+            let lng = json_f64(item, "lng", 0.0);
+            if !name.is_empty() {
+                results.push(SearchPlace { name, lat, lng });
+            }
+        }
+    }
+    Ok(results)
+}
