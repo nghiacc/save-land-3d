@@ -1,0 +1,152 @@
+name: Save Land 3D CI (Pure Blood Core + Rune GPU Shell)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  BLOOD_VERSION: "0.0.27"
+
+jobs:
+  windows-x64:
+    name: Windows x64 (Priority 1 — Pure Blood + Rune DX12 App)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Blood v${{ env.BLOOD_VERSION }} (Windows)
+        shell: pwsh
+        run: |
+          $url = "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_VERSION/tools/install/install.ps1"
+          Invoke-WebRequest -Uri $url -OutFile install.ps1
+          pwsh -File install.ps1 -Version $env:BLOOD_VERSION
+          "$env:LOCALAPPDATA\Programs\Blood\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Check, lint, and test Pure Blood core
+        shell: pwsh
+        run: |
+          blood --version
+          blood check
+          blood lint
+          blood test --show-output
+
+      - name: Build Windows Pure Blood cdylib (.dll) + CLI
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path build, blood-core/include | Out-Null
+          blood build save_land_core --release --emit cdylib --emit-header blood-core/include/save_land_core.h -o build/save_land_core.dll
+          blood build save_land_core.cli.main --release -o build/save-land-core-cli.exe
+          .\build\save-land-core-cli.exe
+
+      - name: Build and test Rune 3D Windows (DX12) app
+        shell: pwsh
+        working-directory: rune-app
+        run: |
+          $env:PATH = "$PWD\..\build;$env:PATH"
+          cargo test
+          cargo build --release
+
+      - name: Upload Windows DX12 bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: save-land-3d-windows-x64
+          path: |
+            rune-app/target/release/save-land-3d.exe
+            build/save_land_core.dll
+            build/save-land-core-cli.exe
+            blood-core/include/save_land_core.h
+
+  linux-x64:
+    name: Linux x64 (Priority 2 — Low-Carbon Pure Blood + Rune Vulkan App)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Clang 18 & Mesa Vulkan (Lavapipe headless GPU testing)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 mesa-vulkan-drivers libvulkan1
+
+      - name: Install Blood v${{ env.BLOOD_VERSION }} (Linux)
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Check, lint, and test Pure Blood core
+        run: |
+          blood --version
+          blood check
+          blood lint
+          blood test --show-output
+
+      - name: Build Linux cdylib, staticlib, header, CLI & run C-ABI smoke test
+        run: |
+          mkdir -p build blood-core/include
+          blood build save_land_core --release --emit cdylib --emit-header blood-core/include/save_land_core.h -o build/libsave_land_core.so
+          blood build save_land_core --release --emit staticlib --rt-prefix save_land_rt -o build/libsave_land_core.a
+          blood build save_land_core.cli.main --release -o build/save-land-core-cli
+          ./build/save-land-core-cli
+          clang-18 -std=c11 -Wall -Wextra -Werror \
+            -I blood-core/include blood-core/tests/c_abi_smoke.c \
+            -L build -lsave_land_core -lm -Wl,-rpath,'$ORIGIN' \
+            -o build/c_abi_smoke
+          ./build/c_abi_smoke
+
+      - name: Test, build, and render headless PNGs for Rune 3D Linux app
+        working-directory: rune-app
+        run: |
+          cargo test
+          cargo build --release
+          mkdir -p ../build/snaps
+          ./target/release/save-land-3d --snap ../build/snaps/harmony.png --scene harmony --size 1280x800 --scale 1
+          ./target/release/save-land-3d --snap ../build/snaps/redline.png --scene redline --size 1280x800 --scale 1
+          ./target/release/save-land-3d --snap ../build/snaps/gameplay.png --scene gameplay --size 1280x800 --scale 1
+
+      - name: Upload Linux Vulkan binary & headless verification snaps
+        uses: actions/upload-artifact@v4
+        with:
+          name: save-land-3d-linux-x64
+          path: |
+            rune-app/target/release/save-land-3d
+            build/libsave_land_core.so
+            build/save-land-core-cli
+            build/snaps/*.png
+            blood-core/include/save_land_core.h
+
+  wasm32:
+    name: WebAssembly wasm32 (Priority 3 — Browser WebGPU core)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Clang 18 and lld (wasm-ld)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 lld-18
+          sudo ln -sf /usr/bin/wasm-ld-18 /usr/local/bin/wasm-ld
+
+      - name: Install Blood v${{ env.BLOOD_VERSION }}
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Build wasm32 Pure Blood cdylib (.wasm)
+        run: |
+          mkdir -p build
+          BLOOD_CC=clang-18 BLOOD_WASM_LD=wasm-ld \
+            blood build save_land_core --release --target wasm32 --emit cdylib -o build/save_land_core.wasm
+          ls -lh build/save_land_core.wasm
+
+      - name: Upload WASM core artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: save-land-core-wasm32
+          path: build/save_land_core.wasm

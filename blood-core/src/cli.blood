@@ -1,0 +1,54 @@
+namespace save_land_core.cli
+
+// Diagnostic CLI entry point for verifying the Pure Blood core locally and in CI.
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let harmony = provide { save_land_core.reality.RealityTelemetry.Baseline } {
+        save_land_core.reality.evaluate_live()
+    }
+
+    let surge = save_land_core.reality.compute(save_land_core.reality.RealityInput {
+        wildfire_count: 50
+        co2_ppm: 432.0
+        community_trees_30d: 0
+        community_trees_all_time: 0
+        v_game_daily: 36.0
+    })
+
+    let healed = save_land_core.reality.compute(save_land_core.reality.RealityInput {
+        wildfire_count: 50
+        co2_ppm: 432.0
+        community_trees_30d: 8000
+        community_trees_all_time: 8000
+        v_game_daily: 36.0
+    })
+
+    let split = save_land_core.reality.split_treasury_atoms(
+        105_000_000,
+        save_land_core.reality.DEFAULT_REFORESTATION_PCT,
+        save_land_core.reality.DEFAULT_DEV_OPS_PCT,
+        false,
+    )
+
+    let q1 = save_land_core.anti_dominance.compute_claim_quote(0, 0, harmony.expansion_multiplier)
+    let q4 = save_land_core.anti_dominance.compute_claim_quote(3, 1, surge.expansion_multiplier)
+    let hcmc_biome = save_land_core.ecology.classify_climate_biome(10.823, 106.6296, 12)
+
+    let report =
+        "save-land-core v${save_land_core.version()} (Pure Blood 0.0.27)\n"
+    let out = report
+    out.push("  Harmony : B_real=${harmony.b_real_daily} allowed=${harmony.allowed_daily_rate} status=${harmony.status.label()} erosion=${harmony.erosion_multiplier}x\n")
+    out.push("  Overshoot: B_real=${surge.b_real_daily} V_game=${surge.v_game_daily} overshoot=${surge.overshoot_pct}% erosion=${surge.erosion_multiplier}x expansion=${surge.expansion_multiplier}x trees_needed=${surge.trees_needed_for_harmony}\n")
+    out.push("  Healed  : +8000 real trees -> B_real=${healed.b_real_daily} status=${healed.status.label()} erosion=${healed.erosion_multiplier}x\n")
+    out.push("  Treasury: 105 XPI -> rewild=${split.reforestation_atoms} (${split.reforestation_pct}%) guardians=${split.guardians_atoms} (${split.guardians_pct}%) devops=${split.dev_ops_atoms} (${split.dev_ops_pct}%)\n")
+    out.push("  Claim Q1: ${q1.tethered_cost_points} pts | Claim Q4 (overshoot): ${q4.tethered_cost_points} pts (base ${q4.base_cost_points})\n")
+    out.push("  HCMC Bio: ${hcmc_biome.label()}\n")
+
+    try {
+        let bytes = std.bytes.of_str(out)
+        std.sys.Stdio.write_out(bytes.view_of())?
+        0
+    } catch {
+        std.sys.IoError { .. } => 1
+    }
+}

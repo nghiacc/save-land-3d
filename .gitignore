@@ -1,0 +1,21 @@
+# Blood build & cache artifacts
+build/
+target/
+dist/
+*.so
+*.dylib
+*.dll
+*.lib
+*.a
+*.exe
+*.wasm
+*.pdb
+*.o
+.blood/
+
+# OS & editors
+.DS_Store
+Thumbs.db
+*.swp
+.vscode/
+.idea/

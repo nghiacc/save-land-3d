@@ -1,0 +1,29 @@
+{
+  "blood": {
+    "version": "0.0.27",
+    "repo": "https://github.com/anomalyco/blood",
+    "dev_head_sha": "a1455781b0fb763f8eb9030d156e5304936ef308",
+    "install_linux_macos": "curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.27",
+    "install_windows_ps1": "https://raw.githubusercontent.com/anomalyco/blood/v0.0.27/tools/install/install.ps1"
+  },
+  "rune": {
+    "repo": "https://github.com/anomalyco/rune",
+    "pinned_dev_sha": "3917a51aec036a5584d4531905320711239ef359",
+    "phase": "Phase 3 (GPU Shell: Windows DX12 -> Linux Vulkan -> Web WASM/WebGPU -> iOS/Android)"
+  },
+  "authoritative_backend": {
+    "url": "https://save.land",
+    "api_endpoints": [
+      "/api/globe/reality",
+      "/api/globe/state",
+      "/api/globe/claim",
+      "/api/globe/tend",
+      "/api/globe/support",
+      "/api/globe/harvest",
+      "/api/globe/craft",
+      "/api/globe/deploy",
+      "/api/guardian/pair-redeem"
+    ],
+    "security_boundary": "Cloudflare Workers + D1 remain 100% authoritative for Lotus v2 payouts, anti-dominance ledger mutations, and TLS; never use Blood pre-alpha std.crypto/tls in production."
+  }
+}

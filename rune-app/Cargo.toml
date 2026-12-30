@@ -1,0 +1,23 @@
+[package]
+name = "save-land-3d"
+version = "0.1.0"
+edition = "2024"
+description = "Save Land 3D — Pure Blood core + Rune cross-platform low-carbon GPU Earth client"
+license = "MIT"
+publish = false
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "3917a51aec036a5584d4531905320711239ef359", default-features = true }
+rune-gpu = { git = "https://github.com/anomalyco/rune", rev = "3917a51aec036a5584d4531905320711239ef359" }
+rune-json = { git = "https://github.com/anomalyco/rune", rev = "3917a51aec036a5584d4531905320711239ef359" }
+bytemuck = { version = "1.22", features = ["derive"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
+
+[profile.release]
+lto = "thin"
+strip = "symbols"
+codegen-units = 1
+opt-level = "z"
+

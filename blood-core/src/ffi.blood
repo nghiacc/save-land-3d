@@ -1,0 +1,347 @@
+namespace save_land_core.ffi
+
+// Flat C-ABI & WebAssembly export boundary for the Rune (`wgpu`) cross-platform shell:
+//   - Windows x86_64: `save_land_core.dll` + `save_land_core.h`
+//   - Linux x86_64/arm64: `libsave_land_core.so` / `libsave_land_core.a` + `save_land_core.h`
+//   - WebAssembly: `save_land_core.wasm` (exported linear memory)
+//   - iOS / Android: `libsave_land_core.a` / `libsave_land_core.so`
+
+@repr(C)
+pub struct RealityInputC {
+    pub wildfire_count: u64
+    pub co2_ppm: f64
+    pub community_trees_30d: u64
+    pub community_trees_all_time: u64
+    pub v_game_daily: f64
+    pub buffer_pct: u64
+    pub pioneer_floor_daily: f64
+    pub fao_gross_loss_mha: f64
+    pub fao_expansion_mha: f64
+}
+
+@repr(C)
+pub struct RealityResultC {
+    pub b_real_daily: f64
+    pub v_game_daily: f64
+    pub allowed_daily_rate: f64
+    pub overshoot_ratio: f64
+    pub erosion_multiplier: f64
+    pub expansion_multiplier: f64
+    pub macro_component_daily: f64
+    pub community_component_daily: f64
+    pub overshoot_pct: u64
+    pub trees_needed_for_harmony: u64
+    pub status_code: u8
+}
+
+@repr(C)
+@derive(Copy)
+pub struct TreasurySplitC {
+    pub gross_atoms: u64
+    pub reforestation_atoms: u64
+    pub guardians_atoms: u64
+    pub dev_ops_atoms: u64
+    pub reforestation_pct: u64
+    pub guardians_pct: u64
+    pub dev_ops_pct: u64
+}
+
+@repr(C)
+@derive(Copy)
+pub struct ClaimQuoteC {
+    pub owned_parcels: u64
+    pub base_cost_points: u64
+    pub tethered_cost_points: u64
+    pub watershed_parcels_owned: u64
+    pub watershed_allowed: u8
+}
+
+@repr(C)
+@derive(Copy)
+pub struct ErosionOutcomeC {
+    pub base_hp_loss: u64
+    pub effective_hp_loss: u64
+    pub next_health: u64
+    pub reverted_to_barren: u8
+    pub corridor_shielded: u8
+}
+
+@repr(C)
+@derive(Copy)
+pub struct TierProgressC {
+    pub current_tier: u8
+    pub next_tier: u8
+    pub ready_to_upgrade: u8
+    pub needs_neighbor_support: u8
+    pub needs_wildfire_relief: u8
+    pub missing_xp: u64
+    pub missing_watershed_guardians: u64
+}
+
+@repr(C)
+@derive(Copy)
+pub struct HarvestInputC {
+    pub biome_code: u8
+    pub species_code: u8
+    pub weather_code: u8
+    pub canopy_tier: u8
+    pub understory_code: u8
+    pub floor_code: u8
+    pub weather_growth_mult: f64
+    pub corridor_neighbors: u64
+    pub health: u64
+    pub minutes_since_harvest: u64
+}
+
+@repr(C)
+@derive(Copy)
+pub struct HarvestYieldC {
+    pub primary_produce_code: u8
+    pub secondary_produce_code: u8
+    pub understory_produce_code: u8
+    pub floor_produce_code: u8
+    pub is_native_synergy: u8
+    pub primary_qty: u64
+    pub secondary_qty: u64
+    pub understory_qty: u64
+    pub floor_qty: u64
+    pub total_units: u64
+    pub max_stored_units: u64
+    pub effective_weather_mult: f64
+}
+
+/// Computes the full Reality Tether state over the C-ABI / WASM boundary.
+@export("save_land_compute_reality")
+pub fn save_land_compute_reality(input: RealityInputC) -> RealityResultC {
+    let gross = if input.fao_gross_loss_mha > 0.0 {
+        input.fao_gross_loss_mha
+    } else {
+        save_land_core.reality.FAO_GROSS_DEFORESTATION_MHA
+    }
+    let expansion = if input.fao_expansion_mha > 0.0 {
+        input.fao_expansion_mha
+    } else {
+        save_land_core.reality.FAO_FOREST_EXPANSION_MHA
+    }
+    let floor = if input.pioneer_floor_daily > 0.0 {
+        input.pioneer_floor_daily
+    } else {
+        save_land_core.reality.DEFAULT_PIONEER_FLOOR_DAILY
+    }
+    let buf = if input.buffer_pct > 0 {
+        input.buffer_pct
+    } else {
+        save_land_core.reality.DEFAULT_REALITY_BUFFER_PCT
+    }
+
+    let state = save_land_core.reality.compute(save_land_core.reality.RealityInput {
+        wildfire_count: input.wildfire_count
+        co2_ppm: input.co2_ppm
+        community_trees_30d: input.community_trees_30d
+        community_trees_all_time: input.community_trees_all_time
+        v_game_daily: input.v_game_daily
+        buffer_pct: buf
+        pioneer_floor_daily: floor
+        fao_gross_loss_mha: gross
+        fao_expansion_mha: expansion
+    })
+
+    RealityResultC {
+        b_real_daily: state.b_real_daily
+        v_game_daily: state.v_game_daily
+        allowed_daily_rate: state.allowed_daily_rate
+        overshoot_ratio: state.overshoot_ratio
+        erosion_multiplier: state.erosion_multiplier
+        expansion_multiplier: state.expansion_multiplier
+        macro_component_daily: state.macro_component_daily
+        community_component_daily: state.community_component_daily
+        overshoot_pct: state.overshoot_pct
+        trees_needed_for_harmony: state.trees_needed_for_harmony
+        status_code: state.status.as_code()
+    }
+}
+
+/// Computes the exact zero-double-taxing 50/45/5 (or 100% direct rewild) treasury split.
+@export("save_land_split_treasury")
+pub fn save_land_split_treasury(
+    gross_atoms: u64,
+    reforestation_pct: u64,
+    dev_ops_pct: u64,
+    is_direct_rewild_boost: u8,
+) -> TreasurySplitC {
+    let split = save_land_core.reality.split_treasury_atoms(
+        gross_atoms,
+        reforestation_pct,
+        dev_ops_pct,
+        is_direct_rewild_boost != 0,
+    )
+    TreasurySplitC {
+        gross_atoms: split.gross_atoms
+        reforestation_atoms: split.reforestation_atoms
+        guardians_atoms: split.guardians_atoms
+        dev_ops_atoms: split.dev_ops_atoms
+        reforestation_pct: split.reforestation_pct
+        guardians_pct: split.guardians_pct
+        dev_ops_pct: split.dev_ops_pct
+    }
+}
+
+/// Quotes anti-dominance exponential claim cost coupled to Reality Tether expansion friction.
+@export("save_land_quote_claim")
+pub fn save_land_quote_claim(
+    current_owned_count: u64,
+    watershed_parcels_owned: u64,
+    expansion_multiplier: f64,
+) -> ClaimQuoteC {
+    let quote = save_land_core.anti_dominance.compute_claim_quote(
+        current_owned_count,
+        watershed_parcels_owned,
+        expansion_multiplier,
+    )
+    ClaimQuoteC {
+        owned_parcels: quote.owned_parcels
+        base_cost_points: quote.base_cost_points
+        tethered_cost_points: quote.tethered_cost_points
+        watershed_parcels_owned: quote.watershed_parcels_owned
+        watershed_allowed: if quote.watershed_allowed { 1 } else { 0 }
+    }
+}
+
+/// Evaluates daily deforestation erosion for a living parcel.
+@export("save_land_compute_erosion")
+pub fn save_land_compute_erosion(
+    current_health: u64,
+    in_corridor: u8,
+    shielded: u8,
+    erosion_multiplier: f64,
+) -> ErosionOutcomeC {
+    let protection = if shielded != 0 {
+        save_land_core.anti_dominance.ParcelProtection.Shielded
+    } else if in_corridor != 0 {
+        save_land_core.anti_dominance.ParcelProtection.Corridor
+    } else {
+        save_land_core.anti_dominance.ParcelProtection.Exposed
+    }
+    let out = save_land_core.anti_dominance.compute_daily_erosion(
+        current_health,
+        protection,
+        erosion_multiplier,
+    )
+    ErosionOutcomeC {
+        base_hp_loss: out.base_hp_loss
+        effective_hp_loss: out.effective_hp_loss
+        next_health: out.next_health
+        reverted_to_barren: if out.reverted_to_barren { 1 } else { 0 }
+        corridor_shielded: if out.corridor_shielded { 1 } else { 0 }
+    }
+}
+
+/// Classifies real-world (lat, lng, elevation_m) into a Save Land BiomeType code (`0..=6`).
+@export("save_land_classify_biome")
+pub fn save_land_classify_biome(lat: f64, lng: f64, elevation_m: i32) -> u8 {
+    save_land_core.ecology.classify_climate_biome(lat, lng, elevation_m).as_code()
+}
+
+/// Parses a UTF-8 `GET /api/globe/reality` JSON payload over C-ABI / WASM and writes `out`.
+/// Returns `0` on success, `-1` on invalid UTF-8, or `-2` on invalid JSON.
+@export("save_land_compute_reality_json")
+pub fn save_land_compute_reality_json(raw_json: [u8], mut out: RealityResultC) -> i32 {
+    let text = try {
+        std.text.from_utf8_slice(raw_json)?
+    } catch {
+        std.Malformed { .. } => return -1
+    }
+    let state = try {
+        save_land_core.reality.compute_from_remote_json(text)?
+    } catch {
+        std.json.Bad { .. } => return -2
+    }
+
+    out = RealityResultC {
+        b_real_daily: state.b_real_daily
+        v_game_daily: state.v_game_daily
+        allowed_daily_rate: state.allowed_daily_rate
+        overshoot_ratio: state.overshoot_ratio
+        erosion_multiplier: state.erosion_multiplier
+        expansion_multiplier: state.expansion_multiplier
+        macro_component_daily: state.macro_component_daily
+        community_component_daily: state.community_component_daily
+        overshoot_pct: state.overshoot_pct
+        trees_needed_for_harmony: state.trees_needed_for_harmony
+        status_code: state.status.as_code()
+    }
+    0
+}
+
+/// Evaluates cooperative canopy upgrade readiness (Tiers 3-5 strictly require neighbors/watershed/relief).
+@export("save_land_evaluate_tier")
+pub fn save_land_evaluate_tier(
+    current_tier: u8,
+    canopy_xp: u64,
+    support_count: u64,
+    corridor_neighbors: u64,
+    watershed_guardians: u64,
+    guardian_relief_count: u64,
+) -> TierProgressC {
+    let prog = save_land_core.anti_dominance.evaluate_tier_progress(save_land_core.anti_dominance.TierInput {
+        current_tier: current_tier
+        canopy_xp: canopy_xp
+        support_count: support_count
+        corridor_neighbors: corridor_neighbors
+        watershed_guardians: watershed_guardians
+        guardian_relief_count: guardian_relief_count
+    })
+    TierProgressC {
+        current_tier: prog.current_tier
+        next_tier: prog.next_tier
+        ready_to_upgrade: if prog.ready_to_upgrade { 1 } else { 0 }
+        needs_neighbor_support: if prog.needs_neighbor_support { 1 } else { 0 }
+        needs_wildfire_relief: if prog.needs_wildfire_relief { 1 } else { 0 }
+        missing_xp: prog.missing_xp
+        missing_watershed_guardians: prog.missing_watershed_guardians
+    }
+}
+
+/// Checks whether a Guardian has sufficient forestry produce to craft an ecological tool (`0..=3`).
+@export("save_land_can_craft")
+pub fn save_land_can_craft(recipe_code: u8, have_a: u64, have_b: u64) -> u8 {
+    let recipe = match recipe_code {
+        0 => save_land_core.ecology.RecipeKind.MyceliumFirebreak
+        1 => save_land_core.ecology.RecipeKind.SoilMoistureBalm
+        2 => save_land_core.ecology.RecipeKind.CanopySeedBomb
+        _ => save_land_core.ecology.RecipeKind.SolarAcousticNode
+    }
+    if save_land_core.ecology.can_craft(recipe, have_a, have_b) { 1 } else { 0 }
+}
+
+/// Computes multi-strata harvest yield preview for a parcel in the 3D Rune UI.
+@export("save_land_compute_harvest")
+pub fn save_land_compute_harvest(input: HarvestInputC) -> HarvestYieldC {
+    let yield_out = save_land_core.ecology.compute_harvest_yield(save_land_core.ecology.HarvestInput {
+        biome: save_land_core.ecology.BiomeType.from_code(input.biome_code)
+        species: save_land_core.ecology.SpeciesKind.from_code(input.species_code)
+        weather: save_land_core.ecology.WeatherCondition.from_code(input.weather_code)
+        weather_growth_mult: input.weather_growth_mult
+        canopy_tier: input.canopy_tier
+        corridor_neighbors: input.corridor_neighbors
+        health: input.health
+        minutes_since_harvest: input.minutes_since_harvest
+        understory: save_land_core.ecology.UnderstoryKind.from_code(input.understory_code)
+        floor: save_land_core.ecology.FloorKind.from_code(input.floor_code)
+    })
+
+    HarvestYieldC {
+        primary_produce_code: yield_out.primary_produce.as_code()
+        secondary_produce_code: yield_out.secondary_produce.as_code()
+        understory_produce_code: yield_out.understory_produce.as_code()
+        floor_produce_code: yield_out.floor_produce.as_code()
+        is_native_synergy: if yield_out.is_native_synergy { 1 } else { 0 }
+        primary_qty: yield_out.primary_qty
+        secondary_qty: yield_out.secondary_qty
+        understory_qty: yield_out.understory_qty
+        floor_qty: yield_out.floor_qty
+        total_units: yield_out.total_units
+        max_stored_units: yield_out.max_stored_units
+        effective_weather_mult: yield_out.effective_weather_mult
+    }
+}

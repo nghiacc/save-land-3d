@@ -1,0 +1,236 @@
+namespace save_land_core.anti_dominance
+
+// Anti-dominance & cooperative Earth expansion rules (1:1 parity with `save.land`).
+//
+// - First-mover advantage: any unclaimed real-world H3 Res-8 parcel (~74 ha) can be claimed.
+// - Exponential cost curve (`10 * 2.5^k`): prevents any individual from monopolizing cities or continents.
+// - Watershed cap (`2` parcels per Guardian per H3 Res-5 watershed): ensures shared local stewardship.
+// - Reality Tether coupling: virtual expansion friction scales with `expansion_multiplier` (`1.0x..3.0x`)
+//   and daily deforestation erosion scales with `erosion_multiplier` (`1.0x..3.0x`), while
+//   neighbor support, tending, and wildfire relief are NEVER penalized.
+// - Cooperative upgrades: Tiers 3, 4, and 5 strictly require inviting & supporting other Guardians.
+
+pub const BASE_CLAIM_COST_POINTS: u64 = 10
+pub const EXPANSION_EXPONENT_BASE: f64 = 2.5
+pub const MAX_PARCELS_PER_WATERSHED: u64 = 2
+pub const HECTARES_PER_PARCEL: u64 = 74
+
+pub const BASE_DAILY_EROSION_HP: f64 = 12.0
+pub const CORRIDOR_EROSION_REDUCTION: f64 = 0.40
+pub const SUPPORT_ACTION_COST_POINTS: u64 = 0
+pub const TEND_ACTION_COST_POINTS: u64 = 0
+
+@derive(Copy, Eq, Show)
+pub struct ClaimQuote {
+    pub owned_parcels: u64
+    pub base_cost_points: u64
+    pub tethered_cost_points: u64
+    pub watershed_parcels_owned: u64
+    pub watershed_allowed: bool
+}
+
+@repr(u8)
+@derive(Copy, Eq, Show)
+pub enum ParcelProtection {
+    Exposed
+    Corridor
+    Shielded
+}
+
+@derive(Copy, Eq, Show)
+pub struct ErosionOutcome {
+    pub base_hp_loss: u64
+    pub effective_hp_loss: u64
+    pub next_health: u64
+    pub reverted_to_barren: bool
+    pub corridor_shielded: bool
+}
+
+@derive(Copy, Eq, Show)
+pub struct TierInput {
+    pub current_tier: u8
+    pub canopy_xp: u64
+    pub support_count: u64
+    pub corridor_neighbors: u64
+    pub watershed_guardians: u64
+    pub guardian_relief_count: u64
+}
+
+@derive(Copy, Eq, Show)
+pub struct TierProgress {
+    pub current_tier: u8
+    pub next_tier: u8
+    pub ready_to_upgrade: bool
+    pub missing_xp: u64
+    pub needs_neighbor_support: bool
+    pub missing_watershed_guardians: u64
+    pub needs_wildfire_relief: bool
+}
+
+@derive(Copy, Eq, Show)
+pub struct EarthLevel {
+    pub level: u8
+    pub next_level_score: u64
+}
+
+pub fn tier_title(tier: u8) -> str {
+    match tier {
+        1 => "Pioneer Sprout"
+        2 => "Living Grove"
+        3 => "Connected Corridor"
+        4 => "Watershed Sanctuary"
+        5 => "Planetary Biosphere Node"
+        _ => "Pioneer Sprout"
+    }
+}
+
+pub fn earth_level_title(level: u8) -> str {
+    match level {
+        5 => "Planetary Canopy Awakening"
+        4 => "Continental Wildlife Corridors"
+        3 => "Bioregion Watershed Alliance"
+        2 => "Emerging Seed Network"
+        _ => "First-Mover Pioneers"
+    }
+}
+
+/// Exponential anti-dominance base cost:
+/// 0 -> 10 | 1 -> 25 | 2 -> 63 | 3 -> 156 | 4 -> 391 | 5 -> 977 ...
+pub fn compute_base_claim_cost(current_owned_count: u64) -> u64 {
+    // Cap exponent at 18 so cost remains safely bounded within u64 without float Inf
+    let clamped = std.num.min(current_owned_count, 18)
+    let raw = BASE_CLAIM_COST_POINTS.to_f64() * std.f64.pow(EXPANSION_EXPONENT_BASE, clamped.to_f64())
+    std.f64.round(raw).to_u64()
+}
+
+/// Applies the Reality Tether `expansion_multiplier` (`1.0..=3.0`) on top of the exponential base cost.
+pub fn compute_claim_quote(
+    current_owned_count: u64,
+    watershed_parcels_owned: u64,
+    expansion_multiplier: f64,
+) -> ClaimQuote {
+    let base_cost = compute_base_claim_cost(current_owned_count)
+    let safe_mult = std.f64.clamp(expansion_multiplier, 1.0, 3.0)
+    let tethered_cost = std.f64.ceil(base_cost.to_f64() * safe_mult).to_u64()
+    ClaimQuote {
+        owned_parcels: current_owned_count
+        base_cost_points: base_cost
+        tethered_cost_points: std.num.max(base_cost, tethered_cost)
+        watershed_parcels_owned: watershed_parcels_owned
+        watershed_allowed: watershed_parcels_owned < MAX_PARCELS_PER_WATERSHED
+    }
+}
+
+/// Computes daily deforestation erosion for a living parcel.
+/// Connected multi-Guardian corridors reduce erosion by 40% (`-7 HP` base vs `-12 HP` lone parcel).
+/// Shielded parcels lose `0 HP`. Reality Overshoot scales unshielded erosion up to `3.0x`.
+pub fn compute_daily_erosion(
+    current_health: u64,
+    protection: ParcelProtection,
+    erosion_multiplier: f64,
+) -> ErosionOutcome {
+    let safe_health = std.num.min(current_health, 100)
+    if protection == .Shielded {
+        return ErosionOutcome {
+            base_hp_loss: 0
+            effective_hp_loss: 0
+            next_health: safe_health
+            reverted_to_barren: false
+            corridor_shielded: true
+        }
+    }
+
+    let in_corridor = protection == .Corridor
+    let safe_mult = std.f64.clamp(erosion_multiplier, 1.0, 3.0)
+    let base_loss_f = if in_corridor {
+        std.f64.round(BASE_DAILY_EROSION_HP * (1.0 - CORRIDOR_EROSION_REDUCTION))
+    } else {
+        BASE_DAILY_EROSION_HP
+    }
+    let effective_loss = std.f64.round(base_loss_f * safe_mult).to_u64()
+    let next_health = if safe_health > effective_loss {
+        safe_health - effective_loss
+    } else {
+        0
+    }
+
+    ErosionOutcome {
+        base_hp_loss: base_loss_f.to_u64()
+        effective_hp_loss: effective_loss
+        next_health: next_health
+        reverted_to_barren: next_health == 0
+        corridor_shielded: in_corridor
+    }
+}
+
+/// Evaluates whether a parcel can upgrade to the next Cooperative Canopy Tier.
+/// Tiers 3, 4, and 5 strictly cannot be reached alone — Guardians must invite & support others.
+pub fn evaluate_tier_progress(input: TierInput) -> TierProgress {
+    let tier = std.num.clamp(input.current_tier, 1, 5)
+    if tier >= 5 {
+        return TierProgress {
+            current_tier: 5
+            next_tier: 5
+            ready_to_upgrade: false
+            missing_xp: 0
+            needs_neighbor_support: false
+            missing_watershed_guardians: 0
+            needs_wildfire_relief: false
+        }
+    }
+
+    let next_tier = tier + 1
+    let req_xp: u64 = match next_tier {
+        2 => 40
+        3 => 90
+        4 => 180
+        _ => 320
+    }
+    let missing_xp = if input.canopy_xp < req_xp {
+        req_xp - input.canopy_xp
+    } else {
+        0
+    }
+
+    let needs_neighbor = next_tier == 3 && input.support_count == 0 && input.corridor_neighbors == 0
+
+    let req_watershed: u64 = match next_tier {
+        4 => 3
+        5 => 6
+        _ => 0
+    }
+    let missing_watershed = if input.watershed_guardians < req_watershed {
+        req_watershed - input.watershed_guardians
+    } else {
+        0
+    }
+
+    let needs_relief = next_tier == 5 && input.guardian_relief_count == 0
+
+    let ready = missing_xp == 0 && !needs_neighbor && missing_watershed == 0 && !needs_relief
+
+    TierProgress {
+        current_tier: tier
+        next_tier: next_tier
+        ready_to_upgrade: ready
+        missing_xp: missing_xp
+        needs_neighbor_support: needs_neighbor
+        missing_watershed_guardians: missing_watershed
+        needs_wildfire_relief: needs_relief
+    }
+}
+
+pub fn compute_global_earth_level(total_parcels: u64, unique_guardians: u64) -> EarthLevel {
+    let score = total_parcels + unique_guardians * 3
+    if score >= 400 {
+        EarthLevel { level: 5, next_level_score: 1000 }
+    } else if score >= 160 {
+        EarthLevel { level: 4, next_level_score: 400 }
+    } else if score >= 60 {
+        EarthLevel { level: 3, next_level_score: 160 }
+    } else if score >= 20 {
+        EarthLevel { level: 2, next_level_score: 60 }
+    } else {
+        EarthLevel { level: 1, next_level_score: 20 }
+    }
+}

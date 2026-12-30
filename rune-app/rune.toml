@@ -1,0 +1,21 @@
+# Save Land 3D — Rune CLI & Cross-Platform Bundle Configuration
+# Precedence: Cargo.toml < rune.toml < environment variables < CLI flags.
+# Secret keys / signing credentials are intentionally NEVER stored here; pass via CI env vars.
+
+[dev]
+bin = "save-land-3d"
+
+[bundle]
+package = "save-land-3d"
+bin = "save-land-3d"
+name = "Save Land 3D"
+id = "land.save.biosphere"
+version = "0.1.0"
+icon = "assets/icon.png"
+schemes = ["saveland"]
+category = "Education;Science;Geography;"
+copyright = "Copyright (c) 2026 Save Land Contributors (MIT)"
+min_macos = "13.0"
+# Override via RUNE_WINDOWS_PUBLISHER in CI for Microsoft Store Partner Center MSIX publisher CN.
+publisher = "CN=Save Land Contributors"
+shortcut_basename = "Save Land 3D"

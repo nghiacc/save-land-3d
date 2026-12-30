@@ -1,0 +1,320 @@
+namespace save_land_core.reality
+
+/// FAO Global Forest Resources Assessment (FRA 2025) canonical metrics.
+pub const FAO_GROSS_DEFORESTATION_MHA: f64 = 10.9
+pub const FAO_FOREST_EXPANSION_MHA: f64 = 6.78
+pub const FAO_NET_LOSS_MHA: f64 = 4.12
+pub const FAO_REPLACEMENT_RATIO: f64 = 0.622
+
+pub const DEFAULT_REALITY_BUFFER_PCT: u64 = 20
+pub const DEFAULT_PIONEER_FLOOR_DAILY: f64 = 15.0
+pub const MAX_EROSION_MULTIPLIER: f64 = 3.0
+pub const MAX_EXPANSION_MULTIPLIER: f64 = 3.0
+
+/// Approved Save Land financial allocation:
+/// 50% Real Reforestation / 45% Verified Guardians Equal-Split / 5% Capped Dev & Hosting Reserve.
+pub const DEFAULT_REFORESTATION_PCT: u64 = 50
+pub const DEFAULT_GUARDIANS_PCT: u64 = 45
+pub const DEFAULT_DEV_OPS_PCT: u64 = 5
+pub const ATOMS_PER_XPI: u64 = 1_000_000
+
+@repr(u8)
+@derive(Copy, Eq, Show)
+pub enum RealityStatus {
+    Harmony
+    Strain
+    Surge
+    Redline
+}
+
+pub fn RealityStatus.as_code(s: RealityStatus) -> u8 {
+    match s {
+        .Harmony => 0
+        .Strain => 1
+        .Surge => 2
+        .Redline => 3
+    }
+}
+
+pub fn RealityStatus.label(s: RealityStatus) -> str {
+    match s {
+        .Harmony => "In Harmony with Real Earth"
+        .Strain => "Reality Strain — Approaching Ecological Limit"
+        .Surge => "Deforestation Surge — Outpacing Reality"
+        .Redline => "Planetary Redline — Real Reforestation Needed"
+    }
+}
+
+@derive(Eq, Show)
+pub struct RealityInput {
+    pub wildfire_count: u64 = 18
+    pub co2_ppm: f64 = 426.4
+    pub community_trees_30d: u64 = 0
+    pub community_trees_all_time: u64 = 0
+    pub v_game_daily: f64 = 0.0
+    pub buffer_pct: u64 = DEFAULT_REALITY_BUFFER_PCT
+    pub pioneer_floor_daily: f64 = DEFAULT_PIONEER_FLOOR_DAILY
+    pub fao_gross_loss_mha: f64 = FAO_GROSS_DEFORESTATION_MHA
+    pub fao_expansion_mha: f64 = FAO_FOREST_EXPANSION_MHA
+}
+
+@derive(Eq, Show)
+pub struct RealityState {
+    pub fao_gross_loss_mha: f64
+    pub fao_expansion_mha: f64
+    pub fao_net_loss_mha: f64
+    pub fao_replacement_ratio: f64
+    pub wildfire_count: u64
+    pub co2_ppm: f64
+    pub community_trees_30d: u64
+    pub community_trees_all_time: u64
+    pub pioneer_floor_daily: f64
+    pub macro_component_daily: f64
+    pub community_component_daily: f64
+    pub b_real_daily: f64
+    pub v_game_daily: f64
+    pub buffer_pct: u64
+    pub allowed_daily_rate: f64
+    pub overshoot_ratio: f64
+    pub overshoot_pct: u64
+    pub erosion_multiplier: f64
+    pub expansion_multiplier: f64
+    pub status: RealityStatus
+    pub trees_needed_for_harmony: u64
+}
+
+/// JSON wire payload mirrored from `GET https://save.land/api/globe/reality`.
+@derive(std.Json, Eq, Show)
+pub struct RemoteRealityDto {
+    pub dayKey: str
+    pub faoGrossLossMha: f64
+    pub faoExpansionMha: f64
+    pub wildfireCount: u64
+    pub co2Ppm: f64
+    pub communityTrees30d: u64
+    pub communityTreesAllTime: u64
+    pub pioneerFloorDaily: f64
+    pub vGameDaily: f64
+    pub bufferPct: u64
+}
+
+/// Typed effect service allowing Rune GPU shells or offline tests to supply Earth telemetry.
+pub service RealityTelemetry {
+    fn snapshot() -> RealityInput
+}
+
+pub layer RealityTelemetry.Baseline: RealityTelemetry {
+    fn snapshot() -> RealityInput {
+        RealityInput {}
+    }
+}
+
+pub layer RealityTelemetry.RedlineStress: RealityTelemetry {
+    fn snapshot() -> RealityInput {
+        RealityInput {
+            wildfire_count: 50
+            co2_ppm: 432.0
+            community_trees_30d: 0
+            community_trees_all_time: 0
+            v_game_daily: 48.0
+            buffer_pct: DEFAULT_REALITY_BUFFER_PCT
+            pioneer_floor_daily: DEFAULT_PIONEER_FLOOR_DAILY
+        }
+    }
+}
+
+priv fn round_1dp(x: f64) -> f64 {
+    std.f64.round(x * 10.0) / 10.0
+}
+
+priv fn round_2dp(x: f64) -> f64 {
+    std.f64.round(x * 100.0) / 100.0
+}
+
+priv fn round_3dp(x: f64) -> f64 {
+    std.f64.round(x * 1000.0) / 1000.0
+}
+
+/// Pure deterministic Reality Tether calculation with 1:1 parity against `save.land`.
+///
+/// - 40% Macro Earth Pulse (FAO FRA 2025 replacement ratio * NASA EONET wildfire factor * NOAA CO2 factor)
+/// - 60% Verified Community Real-World Reforestation Velocity (protected by Pioneer Capacity Floor)
+/// - Within +buffer_pct% (default +20%) => Harmony (1.0x erosion, 1.0x expansion)
+/// - Above +buffer_pct% => smooth difficulty curve capped at 3.0x erosion & 3.0x expansion
+pub fn compute(input: RealityInput) -> RealityState {
+    let gross_loss = std.f64.max(0.0, input.fao_gross_loss_mha)
+    let expansion = std.f64.max(0.0, input.fao_expansion_mha)
+    let net_loss = round_2dp(std.f64.max(0.0, gross_loss - expansion))
+    let replacement_ratio = if gross_loss > 0.0 {
+        round_3dp(expansion / gross_loss)
+    } else {
+        FAO_REPLACEMENT_RATIO
+    }
+
+    let buffer_pct = std.num.clamp(input.buffer_pct, 5, 50)
+    let pioneer_floor = std.f64.max(1.0, input.pioneer_floor_daily)
+
+    // Live NASA EONET wildfire drag (bounded 0.55..1.0)
+    let excess_fires = if input.wildfire_count > 8 {
+        (input.wildfire_count - 8).to_f64()
+    } else {
+        0.0
+    }
+    let wildfire_factor = std.f64.max(0.55, 1.0 - excess_fires * 0.009)
+
+    // Live NOAA Mauna Loa CO2 stress factor relative to 420 ppm (bounded 0.78..1.05)
+    let co2_factor = std.f64.clamp(1.0 - (input.co2_ppm - 420.0) * 0.006, 0.78, 1.05)
+
+    // 40% Macro Earth component
+    let macro_daily = round_2dp(
+        pioneer_floor * 0.4 * (replacement_ratio / FAO_REPLACEMENT_RATIO) * wildfire_factor * co2_factor,
+    )
+
+    // 60% Verified Community Real-World Reforestation Velocity
+    let verified_daily_trees = input.community_trees_30d.to_f64() / 30.0
+    let community_earned_daily = verified_daily_trees / 10.0
+    let community_daily = round_2dp(
+        std.f64.max(pioneer_floor * 0.6, community_earned_daily * 1.5),
+    )
+
+    let b_real_daily = round_2dp(std.f64.max(1.0, macro_daily + community_daily))
+    let v_game_daily = round_2dp(std.f64.max(0.0, input.v_game_daily))
+    let allowed_daily_rate = round_2dp(b_real_daily * (1.0 + buffer_pct.to_f64() / 100.0))
+
+    let overshoot_ratio = if allowed_daily_rate > 0.0 && v_game_daily > allowed_daily_rate {
+        round_3dp(v_game_daily / allowed_daily_rate - 1.0)
+    } else {
+        0.0
+    }
+    let overshoot_pct = std.f64.round(overshoot_ratio * 100.0).to_u64()
+
+    let erosion_multiplier = if overshoot_ratio > 0.0 {
+        round_2dp(
+            std.f64.min(
+                MAX_EROSION_MULTIPLIER,
+                1.0 + 1.4 * std.f64.pow(overshoot_ratio, 1.3),
+            ),
+        )
+    } else {
+        1.0
+    }
+
+    let expansion_multiplier = if overshoot_ratio > 0.0 {
+        round_2dp(std.f64.min(MAX_EXPANSION_MULTIPLIER, 1.0 + overshoot_ratio))
+    } else {
+        1.0
+    }
+
+    let status = if overshoot_ratio > 1.2 {
+        RealityStatus.Redline
+    } else if overshoot_ratio > 0.45 {
+        RealityStatus.Surge
+    } else if overshoot_ratio > 0.0 {
+        RealityStatus.Strain
+    } else {
+        RealityStatus.Harmony
+    }
+
+    let excess_daily = std.f64.max(0.0, v_game_daily - allowed_daily_rate)
+    let trees_needed = if excess_daily > 0.0 {
+        std.num.max(1, std.f64.ceil((excess_daily * 10.0 * 30.0) / 1.5).to_u64())
+    } else {
+        0
+    }
+
+    RealityState {
+        fao_gross_loss_mha: gross_loss
+        fao_expansion_mha: expansion
+        fao_net_loss_mha: net_loss
+        fao_replacement_ratio: replacement_ratio
+        wildfire_count: input.wildfire_count
+        co2_ppm: round_1dp(input.co2_ppm)
+        community_trees_30d: input.community_trees_30d
+        community_trees_all_time: input.community_trees_all_time
+        pioneer_floor_daily: pioneer_floor
+        macro_component_daily: macro_daily
+        community_component_daily: community_daily
+        b_real_daily: b_real_daily
+        v_game_daily: v_game_daily
+        buffer_pct: buffer_pct
+        allowed_daily_rate: allowed_daily_rate
+        overshoot_ratio: overshoot_ratio
+        overshoot_pct: overshoot_pct
+        erosion_multiplier: erosion_multiplier
+        expansion_multiplier: expansion_multiplier
+        status: status
+        trees_needed_for_harmony: trees_needed
+    }
+}
+
+/// Evaluates Reality Tether using whichever `RealityTelemetry` effect layer is provided.
+pub fn evaluate_live() -> RealityState needs { RealityTelemetry } {
+    compute(RealityTelemetry.snapshot())
+}
+
+/// Parses a `GET /api/globe/reality` JSON payload snippet and recomputes the local prediction.
+pub fn compute_from_remote_json(raw_json: str) -> RealityState fails { std.json.Bad } {
+    let dto = std.json.decode<RemoteRealityDto>(raw_json)?
+    compute(RealityInput {
+        wildfire_count: dto.wildfireCount
+        co2_ppm: dto.co2Ppm
+        community_trees_30d: dto.communityTrees30d
+        community_trees_all_time: dto.communityTreesAllTime
+        v_game_daily: dto.vGameDaily
+        buffer_pct: dto.bufferPct
+        pioneer_floor_daily: dto.pioneerFloorDaily
+        fao_gross_loss_mha: dto.faoGrossLossMha
+        fao_expansion_mha: dto.faoExpansionMha
+    })
+}
+
+/// Clean zero-double-taxing 50% Real Reforestation / 45% Verified Guardians / 5% Capped Dev & Hosting split.
+/// Direct `rewild_boost` passes route 100% directly to Real Reforestation.
+@derive(Copy, Eq, Show)
+pub struct TreasurySplit {
+    pub gross_atoms: u64
+    pub reforestation_atoms: u64
+    pub guardians_atoms: u64
+    pub dev_ops_atoms: u64
+    pub reforestation_pct: u64
+    pub guardians_pct: u64
+    pub dev_ops_pct: u64
+}
+
+pub fn split_treasury_atoms(
+    gross_atoms: u64,
+    reforestation_pct: u64,
+    dev_ops_pct: u64,
+    is_direct_rewild_boost: bool,
+) -> TreasurySplit {
+    if is_direct_rewild_boost {
+        return TreasurySplit {
+            gross_atoms: gross_atoms
+            reforestation_atoms: gross_atoms
+            guardians_atoms: 0
+            dev_ops_atoms: 0
+            reforestation_pct: 100
+            guardians_pct: 0
+            dev_ops_pct: 0
+        }
+    }
+
+    let safe_rewild_pct = std.num.clamp(reforestation_pct, 0, 80)
+    let safe_dev_pct = std.num.clamp(dev_ops_pct, 0, 20)
+    let guardians_pct = 100 - safe_rewild_pct - safe_dev_pct
+
+    // Use u128 intermediate or safe integer arithmetic? Check overflow safely via (gross / 100) + remainder
+    let rewild_atoms = (gross_atoms / 100) * safe_rewild_pct + ((gross_atoms % 100) * safe_rewild_pct) / 100
+    let dev_atoms = (gross_atoms / 100) * safe_dev_pct + ((gross_atoms % 100) * safe_dev_pct) / 100
+    let guardian_atoms = gross_atoms - rewild_atoms - dev_atoms
+
+    TreasurySplit {
+        gross_atoms: gross_atoms
+        reforestation_atoms: rewild_atoms
+        guardians_atoms: guardian_atoms
+        dev_ops_atoms: dev_atoms
+        reforestation_pct: safe_rewild_pct
+        guardians_pct: guardians_pct
+        dev_ops_pct: safe_dev_pct
+    }
+}

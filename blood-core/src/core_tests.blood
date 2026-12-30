@@ -1,0 +1,368 @@
+namespace save_land_core.tests
+
+// Comprehensive deterministic unit tests, live API parity tests, typed effect tests,
+// C-ABI FFI round-trips, and shrinking property tests (`pkg/verify`) for Save Land Pure Blood Core.
+
+test "reality tether matches live save.land parity vector (Harmony)" {
+    // Mirrors exact live production telemetry from https://save.land/api/globe/reality on 2026-12-30
+    let state = save_land_core.reality.compute(save_land_core.reality.RealityInput {
+        wildfire_count: 50
+        co2_ppm: 432.0
+        community_trees_30d: 1
+        community_trees_all_time: 1
+        v_game_daily: 0.0
+        buffer_pct: 20
+        pioneer_floor_daily: 15.0
+    })
+
+    assert state.fao_replacement_ratio == 0.622
+    assert state.fao_net_loss_mha == 4.12
+    assert state.macro_component_daily == 3.46
+    assert state.community_component_daily == 9.0
+    assert state.b_real_daily == 12.46
+    assert state.allowed_daily_rate == 14.95
+    assert state.overshoot_ratio == 0.0
+    assert state.erosion_multiplier == 1.0
+    assert state.expansion_multiplier == 1.0
+    assert state.status == .Harmony
+    assert state.trees_needed_for_harmony == 0
+}
+
+test "reality tether escalates on overshoot and heals via verified real-world tree receipts" {
+    let overshoot = save_land_core.reality.compute(save_land_core.reality.RealityInput {
+        wildfire_count: 25
+        co2_ppm: 426.0
+        community_trees_30d: 0
+        community_trees_all_time: 0
+        v_game_daily: 36.0
+        buffer_pct: 20
+        pioneer_floor_daily: 15.0
+    })
+
+    assert overshoot.status == .Surge || overshoot.status == .Redline
+    assert overshoot.erosion_multiplier > 1.5
+    assert overshoot.erosion_multiplier <= 3.0
+    assert overshoot.expansion_multiplier > 1.5
+    assert overshoot.expansion_multiplier <= 3.0
+    assert overshoot.trees_needed_for_harmony > 0
+
+    // Real-world reforestation receipts immediately lift B_real and cool overshoot back to Harmony
+    let healed = save_land_core.reality.compute(save_land_core.reality.RealityInput {
+        wildfire_count: 25
+        co2_ppm: 426.0
+        community_trees_30d: 8000
+        community_trees_all_time: 8000
+        v_game_daily: 36.0
+        buffer_pct: 20
+        pioneer_floor_daily: 15.0
+    })
+
+    assert healed.b_real_daily > overshoot.b_real_daily
+    assert healed.status == .Harmony
+    assert healed.erosion_multiplier == 1.0
+    assert healed.expansion_multiplier == 1.0
+    assert healed.trees_needed_for_harmony == 0
+}
+
+test "reality tether decodes live save.land JSON payload" {
+    let payload = """
+    {
+      "dayKey": "2026-12-30",
+      "faoGrossLossMha": 10.9,
+      "faoExpansionMha": 6.78,
+      "wildfireCount": 50,
+      "co2Ppm": 432.0,
+      "communityTrees30d": 1,
+      "communityTreesAllTime": 1,
+      "pioneerFloorDaily": 15.0,
+      "vGameDaily": 0.0,
+      "bufferPct": 20
+    }
+    """
+    let state = save_land_core.reality.compute_from_remote_json(payload)?
+    assert state.b_real_daily == 12.46
+    assert state.allowed_daily_rate == 14.95
+    assert state.status == .Harmony
+}
+
+test "typed RealityTelemetry effect layers swap cleanly without mocks or globals" {
+    provide { save_land_core.reality.RealityTelemetry.Baseline } {
+        let base = save_land_core.reality.evaluate_live()
+        assert base.status == .Harmony
+        assert base.erosion_multiplier == 1.0
+    }
+
+    provide { save_land_core.reality.RealityTelemetry.RedlineStress } {
+        let stress = save_land_core.reality.evaluate_live()
+        assert stress.status == .Redline
+        assert stress.erosion_multiplier == 3.0
+        assert stress.expansion_multiplier == 3.0
+        assert stress.trees_needed_for_harmony > 0
+    }
+}
+
+test "50/45/5 treasury split matches exact zero-double-taxing atoms and 100% direct rewild" {
+    let weekly = save_land_core.reality.split_treasury_atoms(105_000_000, 50, 5, false)
+    assert weekly.reforestation_atoms == 52_500_000
+    assert weekly.guardians_atoms == 47_250_000
+    assert weekly.dev_ops_atoms == 5_250_000
+    assert weekly.reforestation_atoms + weekly.guardians_atoms + weekly.dev_ops_atoms == 105_000_000
+    assert weekly.reforestation_pct == 50
+    assert weekly.guardians_pct == 45
+    assert weekly.dev_ops_pct == 5
+
+    let direct = save_land_core.reality.split_treasury_atoms(10_000_000, 50, 5, true)
+    assert direct.reforestation_atoms == 10_000_000
+    assert direct.guardians_atoms == 0
+    assert direct.dev_ops_atoms == 0
+    assert direct.reforestation_pct == 100
+}
+
+test "anti-dominance exponential curve, watershed cap, corridor defense, and co-op tier gates" {
+    // Exponential curve: 10 -> 25 -> 63 -> 156 -> 391 -> 977
+    assert save_land_core.anti_dominance.compute_base_claim_cost(0) == 10
+    assert save_land_core.anti_dominance.compute_base_claim_cost(1) == 25
+    assert save_land_core.anti_dominance.compute_base_claim_cost(2) == 63
+    assert save_land_core.anti_dominance.compute_base_claim_cost(3) == 156
+    assert save_land_core.anti_dominance.compute_base_claim_cost(4) == 391
+    assert save_land_core.anti_dominance.compute_base_claim_cost(5) == 977
+
+    // Watershed cap: max 2 parcels per Guardian per watershed
+    let ok_quote = save_land_core.anti_dominance.compute_claim_quote(1, 1, 2.0)
+    assert ok_quote.watershed_allowed == true
+    assert ok_quote.base_cost_points == 25
+    assert ok_quote.tethered_cost_points == 50
+
+    let capped_quote = save_land_core.anti_dominance.compute_claim_quote(2, 2, 1.0)
+    assert capped_quote.watershed_allowed == false
+
+    // Connected multi-Guardian corridor cuts daily deforestation erosion by 40% (-7 vs -12)
+    let lone = save_land_core.anti_dominance.compute_daily_erosion(80, .Exposed, 2.0)
+    let corridor = save_land_core.anti_dominance.compute_daily_erosion(80, .Corridor, 2.0)
+    let shielded = save_land_core.anti_dominance.compute_daily_erosion(80, .Shielded, 3.0)
+    assert lone.effective_hp_loss == 24
+    assert corridor.effective_hp_loss == 14
+    assert corridor.next_health > lone.next_health
+    assert shielded.effective_hp_loss == 0
+    assert shielded.next_health == 80
+
+    // Tier 3 strictly cannot be unlocked solo even with abundant Canopy XP
+    let solo_t2 = save_land_core.anti_dominance.evaluate_tier_progress(save_land_core.anti_dominance.TierInput {
+        current_tier: 2
+        canopy_xp: 200
+        support_count: 0
+        corridor_neighbors: 0
+        watershed_guardians: 1
+        guardian_relief_count: 0
+    })
+    assert solo_t2.ready_to_upgrade == false
+    assert solo_t2.needs_neighbor_support == true
+
+    let coop_t2 = save_land_core.anti_dominance.evaluate_tier_progress(save_land_core.anti_dominance.TierInput {
+        current_tier: 2
+        canopy_xp: 200
+        support_count: 1
+        corridor_neighbors: 0
+        watershed_guardians: 2
+        guardian_relief_count: 0
+    })
+    assert coop_t2.ready_to_upgrade == true
+
+    // Tier 5 strictly requires 6 watershed Guardians + live wildfire relief participation
+    let t4_no_fire = save_land_core.anti_dominance.evaluate_tier_progress(save_land_core.anti_dominance.TierInput {
+        current_tier: 4
+        canopy_xp: 400
+        support_count: 5
+        corridor_neighbors: 3
+        watershed_guardians: 6
+        guardian_relief_count: 0
+    })
+    assert t4_no_fire.ready_to_upgrade == false
+    assert t4_no_fire.needs_wildfire_relief == true
+}
+
+test "ecology biome classification, native drought resilience, and multi-strata harvest" {
+    // Ho Chi Minh City (10.823, 106.63, 12m) -> Coastal Mangrove
+    assert save_land_core.ecology.classify_climate_biome(10.823, 106.6296, 12) == .CoastalMangrove
+    // Amazon Manaus (-3.12, -60.02, 55m) -> Tropical Rainforest
+    assert save_land_core.ecology.classify_climate_biome(-3.119, -60.0217, 55) == .TropicalRainforest
+    // Nairobi Karura (-1.29, 36.82, 1680m) -> Alpine Montane
+    assert save_land_core.ecology.classify_climate_biome(-1.2921, 36.8219, 1680) == .AlpineMontane
+    // Lisbon (38.72, -9.14, 92m) -> Mediterranean
+    assert save_land_core.ecology.classify_climate_biome(38.7223, -9.1393, 92) == .Mediterranean
+
+    // Native species during HeatwaveStress get 1.15x resilience boost instead of 0.70x stress drag
+    let native_heat = save_land_core.ecology.compute_harvest_yield(save_land_core.ecology.HarvestInput {
+        biome: .Mediterranean
+        species: .CorkOak
+        weather: .HeatwaveStress
+        weather_growth_mult: 0.70
+        canopy_tier: 3
+        corridor_neighbors: 2
+        health: 95
+        minutes_since_harvest: 360
+        understory: .Wildflowers
+        floor: .BiocharBeds
+    })
+    let non_native_heat = save_land_core.ecology.compute_harvest_yield(save_land_core.ecology.HarvestInput {
+        biome: .Mediterranean
+        species: .Maple
+        weather: .HeatwaveStress
+        weather_growth_mult: 0.70
+        canopy_tier: 3
+        corridor_neighbors: 2
+        health: 95
+        minutes_since_harvest: 360
+        understory: .Wildflowers
+        floor: .BiocharBeds
+    })
+    assert native_heat.is_native_synergy == true
+    assert native_heat.effective_weather_mult == 1.15
+    assert non_native_heat.is_native_synergy == false
+    assert native_heat.total_units > non_native_heat.total_units
+    assert native_heat.total_units <= native_heat.max_stored_units
+
+    // Crafting validation
+    assert save_land_core.ecology.can_craft(.MyceliumFirebreak, 2, 2) == true
+    assert save_land_core.ecology.can_craft(.MyceliumFirebreak, 1, 2) == false
+}
+
+test "C-ABI FFI exports round-trip cleanly" {
+    let res = save_land_core.ffi.save_land_compute_reality(save_land_core.ffi.RealityInputC {
+        wildfire_count: 50
+        co2_ppm: 432.0
+        community_trees_30d: 1
+        community_trees_all_time: 1
+        v_game_daily: 0.0
+        buffer_pct: 20
+        pioneer_floor_daily: 15.0
+        fao_gross_loss_mha: 10.9
+        fao_expansion_mha: 6.78
+    })
+    assert res.status_code == 0
+    assert res.b_real_daily == 12.46
+
+    let split = save_land_core.ffi.save_land_split_treasury(100_000_000, 50, 5, 0)
+    assert split.reforestation_atoms == 50_000_000
+    assert split.guardians_atoms == 45_000_000
+    assert split.dev_ops_atoms == 5_000_000
+
+    let quote = save_land_core.ffi.save_land_quote_claim(2, 0, 1.5)
+    assert quote.base_cost_points == 63
+    assert quote.tethered_cost_points == 95
+    assert quote.watershed_allowed == 1
+
+    let biome_code = save_land_core.ffi.save_land_classify_biome(10.823, 106.6296, 12)
+    assert biome_code == 1
+
+    let tier_c = save_land_core.ffi.save_land_evaluate_tier(2, 120, 0, 0, 1, 0)
+    assert tier_c.ready_to_upgrade == 0
+    assert tier_c.needs_neighbor_support == 1
+    assert save_land_core.ffi.save_land_can_craft(0, 2, 2) == 1
+    assert save_land_core.ffi.save_land_can_craft(0, 1, 2) == 0
+
+    let json_bytes = std.bytes.of_str(
+        r#"{"dayKey":"2026-12-30","faoGrossLossMha":10.9,"faoExpansionMha":6.78,"wildfireCount":50,"co2Ppm":432.0,"communityTrees30d":1,"communityTreesAllTime":1,"pioneerFloorDaily":15.0,"vGameDaily":0.0,"bufferPct":20}"#,
+    )
+    let json_out = save_land_core.ffi.RealityResultC {
+        b_real_daily: 0.0
+        v_game_daily: 0.0
+        allowed_daily_rate: 0.0
+        overshoot_ratio: 0.0
+        erosion_multiplier: 0.0
+        expansion_multiplier: 0.0
+        macro_component_daily: 0.0
+        community_component_daily: 0.0
+        overshoot_pct: 0
+        trees_needed_for_harmony: 0
+        status_code: 9
+    }
+    let rc = save_land_core.ffi.save_land_compute_reality_json(json_bytes.view_of(), mut json_out)
+    assert rc == 0
+    assert json_out.status_code == 0
+    assert json_out.b_real_daily == 12.46
+}
+
+test "property: Reality Tether bounds, monotonicity, and real-tree healing invariant" {
+    verify.property(seed: 20261230, trials: 300) { mut t =>
+        let fires = t.uint_span(0, 120)
+        let co2_tenths = t.uint_span(3800, 4800)
+        let co2 = co2_tenths.to_f64() / 10.0
+        let trees = t.uint_span(0, 100_000)
+        let extra_trees = t.uint_span(0, 50_000)
+        let v_game = t.uint_span(0, 400).to_f64()
+        let buf = t.uint_span(5, 50)
+        let floor = t.uint_span(1, 50).to_f64()
+
+        let a = save_land_core.reality.compute(save_land_core.reality.RealityInput {
+            wildfire_count: fires
+            co2_ppm: co2
+            community_trees_30d: trees
+            community_trees_all_time: trees
+            v_game_daily: v_game
+            buffer_pct: buf
+            pioneer_floor_daily: floor
+        })
+
+        // Bounds: erosion & expansion multipliers ALWAYS within [1.0, 3.0]
+        let bounds_ok =
+            a.b_real_daily >= 1.0 &&
+            a.erosion_multiplier >= 1.0 &&
+            a.erosion_multiplier <= 3.0 &&
+            a.expansion_multiplier >= 1.0 &&
+            a.expansion_multiplier <= 3.0
+
+        // Planting MORE verified real-world trees NEVER increases difficulty!
+        let b = save_land_core.reality.compute(save_land_core.reality.RealityInput {
+            wildfire_count: fires
+            co2_ppm: co2
+            community_trees_30d: trees + extra_trees
+            community_trees_all_time: trees + extra_trees
+            v_game_daily: v_game
+            buffer_pct: buf
+            pioneer_floor_daily: floor
+        })
+
+        let healing_ok =
+            b.b_real_daily >= a.b_real_daily &&
+            b.erosion_multiplier <= a.erosion_multiplier &&
+            b.expansion_multiplier <= a.expansion_multiplier
+
+        bounds_ok && healing_ok
+    }
+}
+
+test "property: 50/45/5 treasury split strictly conserves every single Lotus atom" {
+    verify.property(seed: 504505, trials: 400) { mut t =>
+        let gross = t.uint_span(0, 10_000_000_000)
+        let rewild_pct = t.uint_span(0, 80)
+        let dev_pct = t.uint_span(0, 20)
+        let direct = t.pick(2) == 1
+
+        let s = save_land_core.reality.split_treasury_atoms(gross, rewild_pct, dev_pct, direct)
+        let conserved = s.reforestation_atoms + s.guardians_atoms + s.dev_ops_atoms == gross
+        let pct_ok = s.reforestation_pct + s.guardians_pct + s.dev_ops_pct == 100
+        let direct_ok = !direct || (s.reforestation_atoms == gross && s.guardians_atoms == 0 && s.dev_ops_atoms == 0)
+
+        conserved && pct_ok && direct_ok
+    }
+}
+
+test "property: anti-dominance cost strictly increases and corridor defense never loses more HP" {
+    verify.property(seed: 252525, trials: 300) { mut t =>
+        let owned = t.uint_span(0, 15)
+        let c0 = save_land_core.anti_dominance.compute_base_claim_cost(owned)
+        let c1 = save_land_core.anti_dominance.compute_base_claim_cost(owned + 1)
+
+        let hp = t.uint_span(1, 100)
+        let mult = 1.0 + t.uint_span(0, 200).to_f64() / 100.0
+        let exposed = save_land_core.anti_dominance.compute_daily_erosion(hp, .Exposed, mult)
+        let corridor = save_land_core.anti_dominance.compute_daily_erosion(hp, .Corridor, mult)
+        let shielded = save_land_core.anti_dominance.compute_daily_erosion(hp, .Shielded, mult)
+
+        c1 > c0 &&
+            corridor.effective_hp_loss <= exposed.effective_hp_loss &&
+            shielded.effective_hp_loss == 0 &&
+            shielded.next_health == hp
+    }
+}

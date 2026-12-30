@@ -1,0 +1,412 @@
+namespace save_land_core.ecology
+
+// Pure Blood multi-strata forestry & biome simulation (1:1 parity with `save.land`).
+
+@repr(u8)
+@derive(Copy, Eq, Show)
+pub enum BiomeType {
+    TropicalRainforest
+    CoastalMangrove
+    Mediterranean
+    TemperateBroadleaf
+    BorealConifer
+    DrylandSavanna
+    AlpineMontane
+}
+
+@repr(u8)
+@derive(Copy, Eq, Show)
+pub enum SpeciesKind {
+    Oak
+    Maple
+    CorkOak
+    Mangrove
+    CacaoBamboo
+    AcaciaArgan
+    AlpineCedar
+    BiocharSoil
+    AcousticGuard
+}
+
+@repr(u8)
+@derive(Copy, Eq, Show)
+pub enum WeatherCondition {
+    GoldenSun
+    GentleRain
+    MistCanopy
+    WindBreeze
+    HeatwaveStress
+    MonsoonBoost
+}
+
+@repr(u8)
+@derive(Copy, Eq, Show)
+pub enum UnderstoryKind {
+    Wildflowers
+    ShadeCoffee
+    MedicinalHerbs
+    NativeBerries
+}
+
+@repr(u8)
+@derive(Copy, Eq, Show)
+pub enum FloorKind {
+    BiocharBeds
+    MyceliumLogs
+    CompostMulch
+    MossWatershed
+}
+
+@repr(u8)
+@derive(Copy, Eq, Show)
+pub enum ProduceKind {
+    ShadeCacao
+    GiantBamboo
+    MangroveHoney
+    HeirloomSeeds
+    CorkBark
+    WildflowerWax
+    ShiitakeFungi
+    MapleSap
+    CedarResin
+    ArganNuts
+    BiocharCarbon
+}
+
+@repr(u8)
+@derive(Copy, Eq, Show)
+pub enum RecipeKind {
+    MyceliumFirebreak
+    SoilMoistureBalm
+    CanopySeedBomb
+    SolarAcousticNode
+}
+
+@derive(Copy, Eq, Show)
+pub struct HarvestInput {
+    pub biome: BiomeType
+    pub species: SpeciesKind
+    pub weather: WeatherCondition
+    pub weather_growth_mult: f64
+    pub canopy_tier: u8
+    pub corridor_neighbors: u64
+    pub health: u64
+    pub minutes_since_harvest: u64
+    pub understory: UnderstoryKind
+    pub floor: FloorKind
+}
+
+@derive(Copy, Eq, Show)
+pub struct HarvestYield {
+    pub primary_produce: ProduceKind
+    pub primary_qty: u64
+    pub secondary_produce: ProduceKind
+    pub secondary_qty: u64
+    pub understory_produce: ProduceKind
+    pub understory_qty: u64
+    pub floor_produce: ProduceKind
+    pub floor_qty: u64
+    pub total_units: u64
+    pub max_stored_units: u64
+    pub effective_weather_mult: f64
+    pub is_native_synergy: bool
+}
+
+@derive(Copy, Eq, Show)
+pub struct RecipeCost {
+    pub item_a: ProduceKind
+    pub qty_a: u64
+    pub item_b: ProduceKind
+    pub qty_b: u64
+    pub wildfire_relief_power: u64
+    pub parcel_health_boost: u64
+}
+
+pub fn BiomeType.as_code(b: BiomeType) -> u8 {
+    match b {
+        .TropicalRainforest => 0
+        .CoastalMangrove => 1
+        .Mediterranean => 2
+        .TemperateBroadleaf => 3
+        .BorealConifer => 4
+        .DrylandSavanna => 5
+        .AlpineMontane => 6
+    }
+}
+
+pub fn BiomeType.from_code(code: u8) -> BiomeType {
+    match code {
+        0 => .TropicalRainforest
+        1 => .CoastalMangrove
+        2 => .Mediterranean
+        3 => .TemperateBroadleaf
+        4 => .BorealConifer
+        5 => .DrylandSavanna
+        _ => .AlpineMontane
+    }
+}
+
+pub fn BiomeType.label(b: BiomeType) -> str {
+    match b {
+        .TropicalRainforest => "Tropical Agroforest"
+        .CoastalMangrove => "Coastal Mangrove Blue-Carbon"
+        .Mediterranean => "Mediterranean Cork & Olive"
+        .TemperateBroadleaf => "Temperate Broadleaf Commons"
+        .BorealConifer => "Boreal Taiga Sanctuary"
+        .DrylandSavanna => "Dryland Agroforestry Oasis"
+        .AlpineMontane => "Alpine Montane Watershed"
+    }
+}
+
+pub fn SpeciesKind.from_code(code: u8) -> SpeciesKind {
+    match code {
+        0 => .Oak
+        1 => .Maple
+        2 => .CorkOak
+        3 => .Mangrove
+        4 => .CacaoBamboo
+        5 => .AcaciaArgan
+        6 => .AlpineCedar
+        7 => .BiocharSoil
+        _ => .AcousticGuard
+    }
+}
+
+pub fn WeatherCondition.from_code(code: u8) -> WeatherCondition {
+    match code {
+        0 => .GoldenSun
+        1 => .GentleRain
+        2 => .MistCanopy
+        3 => .WindBreeze
+        4 => .HeatwaveStress
+        _ => .MonsoonBoost
+    }
+}
+
+pub fn UnderstoryKind.from_code(code: u8) -> UnderstoryKind {
+    match code {
+        0 => .Wildflowers
+        1 => .ShadeCoffee
+        2 => .MedicinalHerbs
+        _ => .NativeBerries
+    }
+}
+
+pub fn FloorKind.from_code(code: u8) -> FloorKind {
+    match code {
+        0 => .BiocharBeds
+        1 => .MyceliumLogs
+        2 => .CompostMulch
+        _ => .MossWatershed
+    }
+}
+
+pub fn ProduceKind.as_code(p: ProduceKind) -> u8 {
+    match p {
+        .ShadeCacao => 0
+        .GiantBamboo => 1
+        .MangroveHoney => 2
+        .HeirloomSeeds => 3
+        .CorkBark => 4
+        .WildflowerWax => 5
+        .ShiitakeFungi => 6
+        .MapleSap => 7
+        .CedarResin => 8
+        .ArganNuts => 9
+        .BiocharCarbon => 10
+    }
+}
+
+/// Real-world geographic climate biome classification (1:1 parity with `geospatial.ts`).
+pub fn classify_climate_biome(lat: f64, lng: f64, elevation_m: i32) -> BiomeType {
+    let abs_lat = std.f64.abs(lat)
+
+    if elevation_m >= 1450 {
+        return .AlpineMontane
+    }
+    if abs_lat >= 52.0 {
+        return .BorealConifer
+    }
+
+    if abs_lat <= 23.5 {
+        if elevation_m <= 18 {
+            return .CoastalMangrove
+        }
+        let is_sahara_sahel = lat >= 12.0 && lat <= 24.0 && lng >= -18.0 && lng <= 52.0
+        let is_arabia_dry = lat >= 15.0 && lat <= 24.0 && lng >= 36.0 && lng <= 60.0
+        let is_outback_dry = lat <= -17.0 && lat >= -24.0 && lng >= 115.0 && lng <= 145.0
+        if is_sahara_sahel || is_arabia_dry || is_outback_dry {
+            return .DrylandSavanna
+        }
+        return .TropicalRainforest
+    }
+
+    if abs_lat <= 43.0 {
+        let is_med_basin = lat >= 30.0 && lat <= 44.0 && lng >= -10.0 && lng <= 36.0
+        let is_cal_coast = lat >= 31.0 && lat <= 41.0 && lng >= -125.0 && lng <= -114.0
+        let is_cape = lat <= -30.0 && lat >= -37.0 && lng >= 17.0 && lng <= 25.0
+        let is_chile = lat <= -30.0 && lat >= -38.0 && lng >= -74.0 && lng <= -69.0
+        let is_aus_med = lat <= -31.0 && lat >= -38.0 && lng >= 114.0 && lng <= 142.0
+        if is_med_basin || is_cal_coast || is_cape || is_chile || is_aus_med {
+            return .Mediterranean
+        }
+
+        let is_dry_sahara = lat >= 23.0 && lat <= 33.0 && lng >= -15.0 && lng <= 65.0
+        let is_dry_sw_us = lat >= 24.0 && lat <= 36.0 && lng >= -116.0 && lng <= -102.0
+        let is_dry_outback = lat <= -23.0 && lat >= -31.0 && lng >= 115.0 && lng <= 143.0
+        if is_dry_sahara || is_dry_sw_us || is_dry_outback {
+            return .DrylandSavanna
+        }
+
+        if abs_lat <= 30.0 && elevation_m <= 12 {
+            return .CoastalMangrove
+        }
+    }
+
+    .TemperateBroadleaf
+}
+
+pub fn native_species_for_biome(biome: BiomeType) -> SpeciesKind {
+    match biome {
+        .TropicalRainforest => .CacaoBamboo
+        .CoastalMangrove => .Mangrove
+        .Mediterranean => .CorkOak
+        .TemperateBroadleaf => .Oak
+        .BorealConifer => .Maple
+        .DrylandSavanna => .AcaciaArgan
+        .AlpineMontane => .AlpineCedar
+    }
+}
+
+pub fn is_native_species(species: SpeciesKind, biome: BiomeType) -> bool {
+    species == native_species_for_biome(biome)
+}
+
+pub fn biome_primary_produces(biome: BiomeType) -> (ProduceKind, ProduceKind) {
+    match biome {
+        .TropicalRainforest => (.ShadeCacao, .GiantBamboo)
+        .CoastalMangrove => (.MangroveHoney, .HeirloomSeeds)
+        .Mediterranean => (.CorkBark, .WildflowerWax)
+        .TemperateBroadleaf => (.ShiitakeFungi, .MapleSap)
+        .BorealConifer => (.MapleSap, .CedarResin)
+        .DrylandSavanna => (.ArganNuts, .BiocharCarbon)
+        .AlpineMontane => (.CedarResin, .HeirloomSeeds)
+    }
+}
+
+pub fn understory_produce(understory: UnderstoryKind) -> ProduceKind {
+    match understory {
+        .Wildflowers => .WildflowerWax
+        .ShadeCoffee => .ShadeCacao
+        .MedicinalHerbs => .HeirloomSeeds
+        .NativeBerries => .MangroveHoney
+    }
+}
+
+pub fn floor_produce(floor: FloorKind) -> ProduceKind {
+    match floor {
+        .BiocharBeds => .BiocharCarbon
+        .MyceliumLogs => .ShiitakeFungi
+        .CompostMulch => .HeirloomSeeds
+        .MossWatershed => .CedarResin
+    }
+}
+
+/// Deterministic multi-strata forest harvest simulation (matches `computeParcelHarvestPreview`).
+pub fn compute_harvest_yield(input: HarvestInput) -> HarvestYield {
+    let tier = std.num.clamp(input.canopy_tier, 1, 5)
+    let effective_hours = std.f64.min(12.0, input.minutes_since_harvest.to_f64() / 60.0)
+    let native = is_native_species(input.species, input.biome)
+
+    let base_weather_mult = std.f64.clamp(input.weather_growth_mult, 0.5, 2.0)
+    let weather_mult = if input.weather == .HeatwaveStress && native {
+        1.15
+    } else {
+        base_weather_mult
+    }
+
+    let tier_mult = std.f64.round((1.0 + (tier - 1).to_f64() * 0.4) * 100.0) / 100.0
+    let capped_neighbors = std.num.min(3, input.corridor_neighbors)
+    let corridor_mult = std.f64.round((1.0 + capped_neighbors.to_f64() * 0.2) * 100.0) / 100.0
+    let clamped_health = std.num.min(100, input.health)
+    let health_factor = std.f64.max(0.35, clamped_health.to_f64() / 100.0)
+    let native_factor = if native { 1.25 } else { 1.0 }
+
+    let max_stored = 8 + tier.to_u64() * 4
+    let raw_units = std.f64.floor(
+        effective_hours * 1.2 * weather_mult * tier_mult * corridor_mult * health_factor * native_factor,
+    ).to_u64()
+    let ready_units = std.num.min(max_stored, raw_units)
+
+    let (prim_kind, sec_kind) = biome_primary_produces(input.biome)
+    let under_kind = understory_produce(input.understory)
+    let flr_kind = floor_produce(input.floor)
+
+    let primary_qty = if ready_units > 0 { (ready_units + 1) / 2 } else { 0 }
+    let remaining_after_primary = ready_units - primary_qty
+    let secondary_qty = if remaining_after_primary > 0 {
+        std.num.max(1, remaining_after_primary / 2)
+    } else {
+        0
+    }
+    let remaining_lower = remaining_after_primary - secondary_qty
+    let understory_qty = if remaining_lower > 0 { (remaining_lower + 1) / 2 } else { 0 }
+    let floor_qty = remaining_lower - understory_qty
+
+    HarvestYield {
+        primary_produce: prim_kind
+        primary_qty: primary_qty
+        secondary_produce: sec_kind
+        secondary_qty: secondary_qty
+        understory_produce: under_kind
+        understory_qty: understory_qty
+        floor_produce: flr_kind
+        floor_qty: floor_qty
+        total_units: primary_qty + secondary_qty + understory_qty + floor_qty
+        max_stored_units: max_stored
+        effective_weather_mult: weather_mult
+        is_native_synergy: native
+    }
+}
+
+pub fn recipe_cost(recipe: RecipeKind) -> RecipeCost {
+    match recipe {
+        .MyceliumFirebreak => RecipeCost {
+            item_a: .ShiitakeFungi
+            qty_a: 2
+            item_b: .BiocharCarbon
+            qty_b: 2
+            wildfire_relief_power: 30
+            parcel_health_boost: 0
+        }
+        .SoilMoistureBalm => RecipeCost {
+            item_a: .BiocharCarbon
+            qty_a: 2
+            item_b: .WildflowerWax
+            qty_b: 1
+            wildfire_relief_power: 0
+            parcel_health_boost: 25
+        }
+        .CanopySeedBomb => RecipeCost {
+            item_a: .HeirloomSeeds
+            qty_a: 3
+            item_b: .MangroveHoney
+            qty_b: 1
+            wildfire_relief_power: 0
+            parcel_health_boost: 18
+        }
+        .SolarAcousticNode => RecipeCost {
+            item_a: .GiantBamboo
+            qty_a: 2
+            item_b: .CedarResin
+            qty_b: 2
+            wildfire_relief_power: 20
+            parcel_health_boost: 15
+        }
+    }
+}
+
+pub fn can_craft(recipe: RecipeKind, have_a: u64, have_b: u64) -> bool {
+    let spec = recipe_cost(recipe)
+    have_a >= spec.qty_a && have_b >= spec.qty_b
+}
